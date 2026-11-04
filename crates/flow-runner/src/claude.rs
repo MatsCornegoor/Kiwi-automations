@@ -127,10 +127,7 @@ impl Invocation {
         let log_path = self.log_file.clone();
         let reader = std::thread::spawn(move || -> Outcome {
             let mut out = Outcome::default();
-            let mut log = match std::fs::File::create(&log_path) {
-                Ok(f) => Some(f),
-                Err(_) => None,
-            };
+            let mut log = std::fs::File::create(&log_path).ok();
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 if let Some(f) = log.as_mut() {
                     let _ = writeln!(f, "{line}");

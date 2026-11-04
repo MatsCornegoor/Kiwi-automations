@@ -140,7 +140,7 @@ fn issue_item(v: &Value, kind: &str) -> Item {
     let number = v["number"].as_i64().unwrap_or(0);
     let labels: Vec<Value> = v["labels"]
         .as_array()
-        .map(|a| a.iter().filter_map(|l| l["name"].as_str().map(|s| Value::from(s))).collect())
+        .map(|a| a.iter().filter_map(|l| l["name"].as_str().map(Value::from)).collect())
         .unwrap_or_default();
     Item::new(format!("gh:{repo}#{number}"), v["updated_at"].as_str().unwrap_or(""))
         .field("kind", kind)
