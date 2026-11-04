@@ -174,6 +174,13 @@ impl FlowApp {
             }
             None => spec,
         };
+        let spec = match spec.split_once("#open=") {
+            Some((s, picker)) => {
+                self.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("flow-open-picker"), picker.to_string()));
+                s
+            }
+            None => spec,
+        };
         let (kind, arg) = spec.split_once(':').unwrap_or((spec, ""));
         match kind {
             "automation" => self.edit_automation(Some(arg.to_string())),

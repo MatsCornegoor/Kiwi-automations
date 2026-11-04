@@ -313,19 +313,16 @@ impl FlowApp {
                 ProjectsMode::Selected => {
                     if project_names.is_empty() {
                         ui.weak("No projects yet — add one under Projects.");
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        for p in &project_names {
-                            let mut on = form.selected_projects.contains(p);
-                            if ui.checkbox(&mut on, p).changed() {
-                                if on {
-                                    form.selected_projects.push(p.clone());
-                                } else {
-                                    form.selected_projects.retain(|x| x != p);
-                                }
+                    } else {
+                        // Keep projects that no longer exist visible so they can be removed.
+                        let mut options = project_names.clone();
+                        for s in &form.selected_projects {
+                            if !options.contains(s) {
+                                options.push(s.clone());
                             }
                         }
-                    });
+                        widgets::multi_select(ui, "projects", &mut form.selected_projects, &options, &mut form.project_search, "Select projects…");
+                    }
                 }
                 ProjectsMode::Route => {
                     ui.add(TextEdit::singleline(&mut form.route).hint_text("{{ item.repo }}").desired_width(320.0));

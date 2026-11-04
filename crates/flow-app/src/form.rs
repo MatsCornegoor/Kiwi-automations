@@ -87,6 +87,8 @@ pub struct AutomationForm {
 
     pub projects_mode: ProjectsMode,
     pub selected_projects: Vec<String>,
+    /// Search text in the project picker (UI only).
+    pub project_search: String,
     pub route: String,
 
     pub uses: Vec<String>,
@@ -239,6 +241,7 @@ impl AutomationForm {
             precheck: m.precheck.clone().unwrap_or_default(),
             projects_mode,
             selected_projects: selected,
+            project_search: String::new(),
             route: m.route.clone().unwrap_or_default(),
             uses: m.uses.clone(),
             skill: m.skill.clone().unwrap_or_default(),

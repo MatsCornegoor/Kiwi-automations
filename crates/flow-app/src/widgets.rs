@@ -410,3 +410,139 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
+
+fn paint_check(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
+    let c = rect.center();
+    let pts = vec![egui::pos2(c.x - 3.5, c.y + 0.2), egui::pos2(c.x - 1.0, c.y + 2.8), egui::pos2(c.x + 3.8, c.y - 2.6)];
+    painter.add(egui::Shape::line(pts, Stroke::new(1.6, color)));
+}
+
+fn paint_chevron(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    let pts = vec![egui::pos2(center.x - 4.0, center.y - 2.0), egui::pos2(center.x, center.y + 2.0), egui::pos2(center.x + 4.0, center.y - 2.0)];
+    painter.add(egui::Shape::line(pts, Stroke::new(1.5, color)));
+}
+
+/// shadcn-style multi-select combobox: the field shows the selection as
+/// removable tags; clicking opens a popup with search and checkable options.
+/// Returns true when the selection changed.
+pub fn multi_select(
+    ui: &mut Ui,
+    id_salt: &str,
+    selected: &mut Vec<String>,
+    options: &[String],
+    search: &mut String,
+    placeholder: &str,
+) -> bool {
+    let p = pal(ui);
+    let mut changed = false;
+    let width = 480.0_f32.min(ui.available_width());
+    let mut remove = None;
+
+    // The field. Its click sense sits below the tags, so their × still works.
+    let field = ui.scope_builder(egui::UiBuilder::new().id_salt((id_salt, "field")).sense(egui::Sense::click()), |ui| {
+        Frame::new()
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin { left: 8, right: 32, top: 5, bottom: 5 })
+            .show(ui, |ui| {
+                ui.set_width(width - 40.0);
+                ui.set_min_height(22.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                    if selected.is_empty() {
+                        ui.label(RichText::new(placeholder).color(p.muted_fg));
+                    }
+                    for (i, s) in selected.iter().enumerate() {
+                        Frame::new().fill(p.muted).corner_radius(CornerRadius::same(4)).inner_margin(Margin { left: 7, right: 5, top: 1, bottom: 1 }).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                ui.label(RichText::new(s).size(12.5).family(medium()).color(p.fg));
+                                let x = ui.add(egui::Label::new(RichText::new("×").color(p.muted_fg)).sense(egui::Sense::click()));
+                                if x.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Remove").clicked() {
+                                    remove = Some(i);
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+    });
+    let resp = field.response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let rect = resp.rect;
+    paint_chevron(ui.painter(), egui::pos2(rect.right() - 16.0, rect.center().y), p.muted_fg);
+    if let Some(i) = remove {
+        selected.remove(i);
+        changed = true;
+    }
+
+    // Test hook (screenshots): open this picker on the first frame.
+    let hook = egui::Id::unique("flow-open-picker");
+    if ui.ctx().data_mut(|d| d.remove_temp::<String>(hook)).as_deref() == Some(id_salt) {
+        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&resp));
+    }
+
+    // The popup.
+    egui::Popup::from_toggle_button_response(&resp)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(rect.width())
+        .show(|ui| {
+            ui.add(egui::TextEdit::singleline(search).hint_text("Search…").desired_width(f32::INFINITY).margin(Margin::symmetric(8, 6)))
+                .request_focus();
+            ui.add_space(2.0);
+            let q = search.trim().to_lowercase();
+            let matches: Vec<&String> = options.iter().filter(|o| q.is_empty() || o.to_lowercase().contains(&q)).collect();
+            if matches.is_empty() {
+                ui.add_space(6.0);
+                ui.vertical_centered(|ui| ui.label(RichText::new("No results.").color(p.muted_fg)));
+                ui.add_space(6.0);
+            }
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for o in matches {
+                    let is_sel = selected.contains(o);
+                    let (row, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
+                    if r.hovered() {
+                        ui.painter().rect_filled(row, 4.0, p.accent);
+                    }
+                    let bx = egui::Rect::from_center_size(egui::pos2(row.left() + 16.0, row.center().y), egui::vec2(16.0, 16.0));
+                    if is_sel {
+                        ui.painter().rect_filled(bx, 4.0, p.primary);
+                        paint_check(ui.painter(), bx, p.primary_fg);
+                    } else {
+                        ui.painter().rect_stroke(bx, 4.0, Stroke::new(1.0, p.ring), egui::StrokeKind::Inside);
+                    }
+                    ui.painter().text(
+                        egui::pos2(row.left() + 32.0, row.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        o,
+                        egui::FontId::new(14.0, FontFamily::Proportional),
+                        p.fg,
+                    );
+                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        if is_sel {
+                            selected.retain(|s| s != o);
+                        } else {
+                            selected.push(o.clone());
+                        }
+                        changed = true;
+                    }
+                }
+            });
+            if options.len() > 1 {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.small_button("Select all").clicked() {
+                        *selected = options.to_vec();
+                        changed = true;
+                    }
+                    if ui.small_button("Clear").clicked() {
+                        selected.clear();
+                        changed = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("{} of {} selected", selected.len(), options.len())).size(12.0).color(p.muted_fg));
+                    });
+                });
+            }
+        });
+    changed
+}
