@@ -1,1 +1,11 @@
+//! Executes flow runs: bare mirrors, worktrees, isolation, Claude sessions,
+//! actions and cleanup.
 
+pub mod claude;
+pub mod git;
+pub mod isolation;
+pub mod notify;
+pub mod run;
+pub mod trigger;
+
+pub use run::{execute, prepare, Env, RunRequest};
