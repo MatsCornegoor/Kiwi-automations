@@ -338,7 +338,7 @@ impl FlowApp {
         section(ui, "Claude");
         card(ui, |ui| {
             Grid::new("claude").num_columns(2).spacing([18.0, 10.0]).show(ui, |ui| {
-                field_label(ui, "Connectors", Some("Their skills and MCP servers are available to Claude during the run"));
+                field_label(ui, "Connectors", Some("Their skills and MCP servers are available to Claude during the run; mention a skill in the prompt to use it"));
                 ui.horizontal_wrapped(|ui| {
                     let usable: Vec<_> = registry.connectors.iter().filter(|c| !c.manifest.provides.skills.is_empty() || c.manifest.provides.mcp).collect();
                     if usable.is_empty() {
@@ -355,23 +355,6 @@ impl FlowApp {
                             }
                         }
                     }
-                });
-                ui.end_row();
-                field_label(ui, "Skill", Some("Claude is told to use this skill"));
-                let skills: Vec<String> = registry
-                    .connectors
-                    .iter()
-                    .filter(|c| form.uses.contains(&c.id().to_string()))
-                    .flat_map(|c| c.manifest.provides.skills.iter().map(move |s| format!("{}:{}", c.id(), s)))
-                    .collect();
-                ui.horizontal(|ui| {
-                    ComboBox::from_id_salt("skill").selected_text(if form.skill.is_empty() { "None" } else { &form.skill }).width(220.0).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut form.skill, String::new(), "None");
-                        for s in &skills {
-                            ui.selectable_value(&mut form.skill, s.clone(), s);
-                        }
-                    });
-                    ui.add(TextEdit::singleline(&mut form.skill).hint_text("or type a skill name").desired_width(180.0));
                 });
                 ui.end_row();
                 field_label(ui, "Model", None);
