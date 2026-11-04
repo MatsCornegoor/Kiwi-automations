@@ -49,6 +49,10 @@ pub enum Cmd {
 }
 
 pub fn run(config_dir: &Path, cmd: Cmd) -> Result<()> {
+    if let Cmd::Prompt = cmd {
+        print!("{}", builtin::CONNECTOR_PROMPT);
+        return Ok(());
+    }
     let env = Env::load(config_dir.to_path_buf())?;
     let dir = env.paths.connectors_dir();
     match cmd {
@@ -86,10 +90,7 @@ pub fn run(config_dir: &Path, cmd: Cmd) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Prompt => {
-            print!("{}", builtin::CONNECTOR_PROMPT);
-            Ok(())
-        }
+        Cmd::Prompt => unreachable!(),
         Cmd::Add { source, no_build } => {
             let tmp = dir.join(".incoming");
             let _ = std::fs::remove_dir_all(&tmp);
