@@ -11,6 +11,8 @@ use std::process::Command;
 pub enum Cmd {
     /// Installed connectors and what they provide.
     List,
+    /// Print a Claude Code prompt for building your own connector.
+    Prompt,
     /// Install a connector from a local folder or `git+<url>`.
     Add {
         source: String,
@@ -82,6 +84,10 @@ pub fn run(config_dir: &Path, cmd: Cmd) -> Result<()> {
             for (p, e) in &reg.errors {
                 println!("✗ {}: {e}", p.display());
             }
+            Ok(())
+        }
+        Cmd::Prompt => {
+            print!("{}", builtin::CONNECTOR_PROMPT);
             Ok(())
         }
         Cmd::Add { source, no_build } => {

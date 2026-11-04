@@ -161,3 +161,6 @@ mod tests {
         assert!(std::fs::read_to_string(dir.path().join("Cargo.toml")).unwrap().contains("flow-connector-sdk"));
     }
 }
+
+/// A ready-to-paste Claude Code prompt for building a new connector.
+pub const CONNECTOR_PROMPT: &str = include_str!("../../../docs/connector-prompt.md");
