@@ -1,7 +1,7 @@
 //! Settings: engine, start at login, limits, Claude, network, tools.
 
-use crate::app::{FlowApp, Msg};
-use crate::widgets::{self, card, field_label, section, ERR, OK};
+use crate::app::FlowApp;
+use crate::widgets::{self, card, field_label, section, ERR};
 use eframe::egui::{self, Grid, RichText, TextEdit, Ui};
 use flow_core::{builtin, config_edit, secret, FlowConfig};
 use flow_engine::login;
@@ -15,7 +15,6 @@ pub struct SettingsState {
     token: String,
     keychain: bool,
     domains: String,
-    pub doctor: Option<String>,
     error: Option<String>,
 }
 
@@ -33,11 +32,6 @@ pub fn init_config(config_dir: &Path) -> anyhow::Result<()> {
         builtin::install(b, &paths.connectors_dir(), false)?;
     }
     Ok(())
-}
-
-fn sibling(name: &str) -> Option<std::path::PathBuf> {
-    let p = std::env::current_exe().ok()?.parent()?.join(name);
-    p.is_file().then_some(p)
 }
 
 impl FlowApp {
@@ -149,65 +143,6 @@ impl FlowApp {
             if let Some(e) = &self.settings.error {
                 ui.colored_label(ERR, e);
             }
-        });
-
-        section(ui, "Tools");
-        card(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Check setup").on_hover_text("Runs `flow doctor`").clicked() {
-                    match sibling("flow").or_else(|| flow_core::connector::which("flow")) {
-                        Some(flow) => {
-                            let dir = self.config_dir.clone();
-                            self.settings.doctor = Some("Checking…".into());
-                            self.spawn(move || {
-                                let out = std::process::Command::new(flow).arg("--config-dir").arg(dir).arg("doctor").output();
-                                Msg::Doctor(match out {
-                                    Ok(o) => format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)),
-                                    Err(e) => format!("could not run flow doctor: {e}"),
-                                })
-                            });
-                        }
-                        None => self.toast("The `flow` command line tool was not found next to the app", true),
-                    }
-                }
-                if ui.button("Install `flow` command").on_hover_text("Links the bundled CLI into ~/.local/bin").clicked() {
-                    match sibling("flow") {
-                        Some(src) => {
-                            let dest_dir = flow_core::paths::home().join(".local/bin");
-                            let dest = dest_dir.join("flow");
-                            let r = std::fs::create_dir_all(&dest_dir).and_then(|_| {
-                                let _ = std::fs::remove_file(&dest);
-                                std::os::unix::fs::symlink(&src, &dest)
-                            });
-                            match r {
-                                Ok(()) => self.toast(format!("Linked {} (make sure ~/.local/bin is on your PATH)", dest.display()), false),
-                                Err(e) => self.toast(format!("{e}"), true),
-                            }
-                        }
-                        None => self.toast("No bundled `flow` binary next to the app", true),
-                    }
-                }
-                if ui.button("Open config folder").clicked() {
-                    let _ = crate::pages::open_path(&env.paths.config_dir);
-                }
-                if ui.button("Open skills folder").on_hover_text("Your own skills, and overrides of Flow's bundled ones (e.g. a customised flow-pr)").clicked() {
-                    let _ = std::fs::create_dir_all(env.paths.skills_dir());
-                    let _ = crate::pages::open_path(&env.paths.skills_dir());
-                }
-                if ui.button("Open data folder").clicked() {
-                    let _ = crate::pages::open_path(&env.paths.root);
-                }
-            });
-            if let Some(out) = &self.settings.doctor {
-                ui.add_space(6.0);
-                let ok = out.contains("all good");
-                widgets::pill(ui, if ok { "all checks passed" } else { "see output" }, if ok { OK } else { ERR });
-                ui.add(egui::Label::new(RichText::new(out).monospace().size(12.0)).wrap());
-            }
-            ui.add_space(6.0);
-            ui.weak(format!("Config: {}", env.paths.config_file().display()));
-            ui.weak(format!("Data: {}", env.paths.root.display()));
-            ui.weak(format!("Flow {}", env!("CARGO_PKG_VERSION")));
         });
     }
 }

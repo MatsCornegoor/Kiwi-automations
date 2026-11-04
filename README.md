@@ -17,7 +17,7 @@ make install     # builds Flow.app (release) and copies it to /Applications
 Open **Flow** from Spotlight or Launchpad. The app contains the engine:
 - Closing the window keeps Flow running in the menu bar. From the menu bar icon you can open it, pause scheduling or quit.
 - **Settings → Start at login** starts Flow in the menu bar when you log in.
-- **Settings → Install `flow` command** links the bundled CLI into `~/.local/bin`.
+- The `flow` command line tool is inside the bundle: `ln -s /Applications/Flow.app/Contents/MacOS/flow ~/.local/bin/flow`.
 
 Requirements: Claude Code (`claude`) logged in, `git`, and macOS 11 or later. On Linux, build with `cargo build --release` and run `target/release/flow-app`, or run headless with `flow up`. Linux needs `bubblewrap` and `socat` for the sandbox.
 
@@ -29,7 +29,7 @@ Requirements: Claude Code (`claude`) logged in, `git`, and macOS 11 or later. On
 | **Runs** | Filter the history and open a run to watch it live: Claude's messages, tool calls, sandbox denials and the result. Also the prompt and the flow, setup, stderr and network logs. You can rerun a run, or open its worktree in your editor or in Orca |
 | **Connectors** | A settings form per connector (secrets go to the macOS Keychain), a status check, "Try it" to fetch sample items, adding a connector from a folder, and **Build a connector**, which fills in Flow's Claude base prompt for building connectors |
 | **Projects** | Add a local folder or a git remote, with base branch, GitHub repo, setup script and extra network domains |
-| **Settings** | Pause scheduling, start at login, parallel runs, notifications, Claude login token, network allowlist, "Check setup" (`flow doctor`), and the skills folder |
+| **Settings** | Pause scheduling, start at login, parallel runs, notifications, Claude login token and network allowlist |
 
 The UI follows [shadcn/ui](https://ui.shadcn.com): a zinc palette in light and dark (following the system), the Geist font, outline buttons and badges, and segmented tabs. Geist is bundled under the SIL Open Font License (`crates/flow-app/assets/fonts/LICENSE.TXT`).
 
@@ -69,7 +69,7 @@ pull_request:
   draft: true
 ```
 
-The `flow-pr` skill is built into Flow and loads automatically; there's nothing to install. To customise it, put your own copy in `~/.config/flow/skills/flow-pr/SKILL.md` (**Settings → Open skills folder**). Other folders there can be used as an automation's `skill: <name>`.
+The `flow-pr` skill is built into Flow and loads automatically; there's nothing to install. To customise it, put your own copy in `~/.config/flow/skills/flow-pr/SKILL.md`. Other folders there can be used as an automation's `skill: <name>`.
 
 When the run finishes:
 1. At the end of the run, Claude uses the skill to write the title and description to `.flow/pr.md`, following the repo's PR template and style. It doesn't push and has no GitHub credentials.

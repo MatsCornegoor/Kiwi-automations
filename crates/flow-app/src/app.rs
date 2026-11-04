@@ -37,7 +37,6 @@ pub enum Msg {
     Triggered { automation: String, runs: Vec<String> },
     Ping(String, Result<u32, String>),
     TestFetch(String, Result<Vec<flow_connector_sdk::Item>, String>),
-    Doctor(String),
     Tray(TrayMsg),
 }
 
@@ -339,7 +338,6 @@ impl FlowApp {
                     self.connectors.ping.insert(id, r);
                 }
                 Msg::TestFetch(id, r) => self.connectors.test_result = Some((id, r)),
-                Msg::Doctor(out) => self.settings.doctor = Some(out),
                 Msg::Tray(t) => match t {
                     TrayMsg::Open => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
