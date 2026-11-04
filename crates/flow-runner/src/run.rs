@@ -79,6 +79,7 @@ pub fn context(env: &Env, req: &RunRequest, run: &Run) -> Value {
             "status": run.status.as_str(),
             "changed": run.changed,
             "pushed": run.pushed,
+            "pr_url": run.pr_url,
             "result": run.result,
             "cost_usd": run.cost_usd,
         },
@@ -227,6 +228,21 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
     std::fs::create_dir_all(&run_dir)?;
     restrict_dir(&run_dir);
 
+    // 0. required skills (fail before spending anything)
+    let pr = a.meta.pull_request.clone();
+    let mut flow_skills: Vec<String> = vec![];
+    if pr.is_some() {
+        if !paths.skills_dir().join(flow_core::automation::PR_SKILL).join("SKILL.md").exists() {
+            bail!("the `flow-pr` skill is not installed — install it in Flow → Skills (or `flow skill install flow-pr`)");
+        }
+        flow_skills.push(flow_core::automation::PR_SKILL.to_string());
+    }
+    if let Some(s) = a.meta.skill.as_deref().filter(|s| !s.contains(':')) {
+        if paths.skills_dir().join(s).join("SKILL.md").exists() {
+            flow_skills.push(s.to_string());
+        }
+    }
+
     // 1. precheck
     if let Some(check) = &a.meta.precheck {
         log.line(format!("precheck: {check}"));
@@ -345,6 +361,13 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
             excludes.push(format!("/.claude/skills/{skill}/"));
         }
     }
+    for skill in &flow_skills {
+        copy_dir(&paths.skills_dir().join(skill), &worktree.join(".claude/skills").join(skill))?;
+        excludes.push(format!("/.claude/skills/{skill}/"));
+    }
+    if pr.is_some() {
+        excludes.push("/.flow/".into());
+    }
     if !excludes.is_empty() {
         git::exclude(&mirror, &excludes)?;
         log.line(format!("installed skills: {}", excludes.len()));
@@ -356,6 +379,14 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
     if let Some(skill) = &a.meta.skill {
         let name = skill.split_once(':').map(|(_, s)| s).unwrap_or(skill);
         prompt = format!("Use the `{name}` skill for this task.\n\n{prompt}");
+    }
+    if pr.is_some() {
+        let related = req.item.as_ref().and_then(|i| i.str("url")).map(|u| format!(" Related item: {u}.")).unwrap_or_default();
+        prompt.push_str(&format!(
+            "\n\n---\nWhen the task is done, use the `flow-pr` skill to write the pull request title and description to \
+             `.flow/pr.md`. Base branch: `{}`.{related} Do not push or run `gh`; flow opens the pull request.",
+            project.base
+        ));
     }
     std::fs::write(run_dir.join("prompt.md"), &prompt)?;
     let settings_file = run_dir.join("settings.json");
@@ -437,8 +468,41 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
         });
     }
 
-    // 9. push
-    if a.meta.push && ahead > 0 {
+    // 9. pull request (pushes the branch itself)
+    if let Some(pr) = &pr {
+        if run.status == RunStatus::Succeeded && ahead > 0 {
+            let (title, body) = crate::pr::read_pr_text(&worktree).unwrap_or_else(|| {
+                log.line("no .flow/pr.md written; using a generated description");
+                let title = req.item.as_ref().and_then(|i| i.str("title")).map(String::from).unwrap_or_else(|| a.name.clone());
+                (title, run.result.clone().unwrap_or_default())
+            });
+            match crate::pr::open(crate::pr::PrRequest {
+                mirror: &mirror,
+                project: &project,
+                branch: &branch,
+                title,
+                body,
+                draft: pr.draft,
+                body_file: run_dir.join("pr-body.md"),
+            }) {
+                Ok(url) => {
+                    log.line(format!("opened pull request {url}"));
+                    run.pushed = true;
+                    run.pr_url = Some(url);
+                }
+                Err(e) => {
+                    log.line(format!("pull request failed: {e:#}"));
+                    run.status = RunStatus::Failed;
+                    run.reason = Some(format!("pull request: {e:#}"));
+                }
+            }
+        } else if ahead == 0 {
+            log.line("no commits, so no pull request");
+        }
+    }
+
+    // 10. push (legacy `push: true`)
+    if a.meta.push && ahead > 0 && !run.pushed {
         match git::push(&mirror, &branch) {
             Ok(()) => {
                 run.pushed = true;
@@ -535,6 +599,7 @@ pub fn run_info(env: &Env, req: &RunRequest, run: &Run) -> RunInfo {
         pushed: run.pushed,
         repo: project.and_then(|p| p.repo.clone()),
         result: run.result.clone(),
+        pr_url: run.pr_url.clone(),
     }
 }
 

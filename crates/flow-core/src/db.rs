@@ -61,6 +61,8 @@ pub struct Run {
     pub changed: bool,
     pub pushed: bool,
     pub result: Option<String>,
+    #[serde(default)]
+    pub pr_url: Option<String>,
     pub created_at: DateTime<Local>,
     pub started_at: Option<DateTime<Local>>,
     pub finished_at: Option<DateTime<Local>>,
@@ -112,6 +114,16 @@ CREATE TABLE IF NOT EXISTS automation_state (
 );
 "#;
 
+/// Add columns introduced after the first release.
+fn migrate(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(runs)")?;
+    let cols: Vec<String> = stmt.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<_>>()?;
+    if !cols.iter().any(|c| c == "pr_url") {
+        conn.execute("ALTER TABLE runs ADD COLUMN pr_url TEXT", [])?;
+    }
+    Ok(())
+}
+
 fn ts(t: DateTime<Local>) -> String {
     t.to_rfc3339()
 }
@@ -137,6 +149,7 @@ fn row_to_run(r: &Row) -> rusqlite::Result<Run> {
         changed: r.get::<_, i64>("changed")? != 0,
         pushed: r.get::<_, i64>("pushed")? != 0,
         result: r.get("result")?,
+        pr_url: r.get("pr_url")?,
         created_at: parse_ts(r.get("created_at")?).unwrap_or_else(Local::now),
         started_at: parse_ts(r.get("started_at")?),
         finished_at: parse_ts(r.get("finished_at")?),
@@ -157,12 +170,14 @@ impl Db {
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.execute_batch(SCHEMA)?;
+        migrate(&conn)?;
         Ok(Self { conn })
     }
 
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
+        migrate(&conn)?;
         Ok(Self { conn })
     }
 
@@ -254,8 +269,8 @@ impl Db {
     pub fn insert_run(&self, run: &Run) -> Result<()> {
         self.conn.execute(
             "INSERT INTO runs (id, automation, project, item_id, item_json, status, reason, branch, worktree,
-               session_id, cost_usd, turns, changed, pushed, result, created_at, started_at, finished_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+               session_id, cost_usd, turns, changed, pushed, result, created_at, started_at, finished_at, pr_url)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
             params![
                 run.id,
                 run.automation,
@@ -275,6 +290,7 @@ impl Db {
                 ts(run.created_at),
                 run.started_at.map(ts),
                 run.finished_at.map(ts),
+                run.pr_url,
             ],
         )?;
         Ok(())
@@ -284,7 +300,7 @@ impl Db {
     pub fn update_run(&self, run: &Run) -> Result<()> {
         self.conn.execute(
             "UPDATE runs SET status = ?2, reason = ?3, branch = ?4, worktree = ?5, session_id = ?6, cost_usd = ?7,
-               turns = ?8, changed = ?9, pushed = ?10, result = ?11, started_at = ?12, finished_at = ?13
+               turns = ?8, changed = ?9, pushed = ?10, result = ?11, started_at = ?12, finished_at = ?13, pr_url = ?14
              WHERE id = ?1",
             params![
                 run.id,
@@ -300,6 +316,7 @@ impl Db {
                 run.result,
                 run.started_at.map(ts),
                 run.finished_at.map(ts),
+                run.pr_url,
             ],
         )?;
         Ok(())
@@ -390,6 +407,7 @@ impl Run {
             changed: false,
             pushed: false,
             result: None,
+            pr_url: None,
             created_at: Local::now(),
             started_at: None,
             finished_at: None,
@@ -435,10 +453,12 @@ mod tests {
         run.session_id = Some("sess".into());
         run.cost_usd = Some(0.12);
         run.changed = true;
+        run.pr_url = Some("https://github.com/me/x/pull/1".into());
         db.update_run(&run).unwrap();
         let got = db.get_run("260101-000000").unwrap().unwrap();
         assert_eq!(got.status, RunStatus::Succeeded);
         assert!(got.changed);
+        assert_eq!(got.pr_url.as_deref(), Some("https://github.com/me/x/pull/1"));
         assert_eq!(db.last_session("auto", "proj").unwrap().unwrap().session_id.as_deref(), Some("sess"));
         let list = db.list_runs(&RunFilter { status: Some(RunStatus::Succeeded), ..Default::default() }).unwrap();
         assert_eq!(list.len(), 1);
@@ -460,5 +480,27 @@ mod tests {
     fn run_ids_are_unique() {
         let ids: std::collections::HashSet<_> = (0..200).map(|_| new_run_id()).collect();
         assert_eq!(ids.len(), 200);
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    #[test]
+    fn adds_pr_url_to_old_databases() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("old.db");
+        {
+            let c = Connection::open(&f).unwrap();
+            c.execute_batch(&SCHEMA.replace("  result TEXT,\n", "  result TEXT,\n")).unwrap();
+            // Simulate the original schema without pr_url.
+            c.execute_batch("ALTER TABLE runs DROP COLUMN pr_url;").ok();
+        }
+        let db = Db::open(&f).unwrap();
+        let mut run = Run::new("r".into(), "a", "p");
+        run.pr_url = Some("u".into());
+        db.insert_run(&run).unwrap();
+        assert_eq!(db.get_run("r").unwrap().unwrap().pr_url.as_deref(), Some("u"));
     }
 }

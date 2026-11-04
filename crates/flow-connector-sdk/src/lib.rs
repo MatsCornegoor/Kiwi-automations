@@ -77,6 +77,9 @@ pub struct RunInfo {
     pub repo: Option<String>,
     #[serde(default)]
     pub result: Option<String>,
+    /// The pull request opened for this run, if any.
+    #[serde(default)]
+    pub pr_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

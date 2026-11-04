@@ -139,3 +139,63 @@ fn session_reuse_resumes_in_the_same_worktree() {
     let args = std::fs::read_to_string(base.join("root/args.txt")).unwrap();
     assert!(args.contains("--resume\n11111111-2222-4333-8444-555555555555"), "{args}");
 }
+
+const FAKE_CLAUDE_PR: &str = r#"#!/bin/sh
+printf '%s\n' "$@" > "$PWD/../../../args.txt"
+echo "fixed" > FIX.md
+git add FIX.md
+git -c user.name=Fake -c user.email=fake@example.com commit -q -m "fix it"
+mkdir -p .flow
+printf '# Fix the thing\n\n## Summary\nFixed it.\n' > .flow/pr.md
+echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.01,"num_turns":2,"result":"Done.","session_id":"11111111-2222-4333-8444-555555555555"}'
+"#;
+
+const FAKE_GH: &str = r#"#!/bin/sh
+printf '%s\n' "$@" > "$FLOW_GH_LOG"
+echo "https://github.com/me/demo/pull/7"
+"#;
+
+#[test]
+fn pull_request_via_flow_pr_skill() {
+    let (dir, env, _) = setup("keep", "pull_request: { draft: true }\n");
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(base.join("claude"), FAKE_CLAUDE_PR).unwrap();
+    // A GitHub-like remote for the local project: a bare repo set as its origin.
+    let gh_remote = base.join("github.git");
+    sh(&base, &["init", "-q", "--bare", gh_remote.to_str().unwrap()]);
+    sh(&base.join("upstream"), &["remote", "add", "origin", gh_remote.to_str().unwrap()]);
+    let gh = base.join("gh");
+    std::fs::write(&gh, FAKE_GH).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::env::set_var("FLOW_GH", &gh);
+    std::env::set_var("FLOW_GH_LOG", base.join("gh.txt"));
+    let toml = base.join("config/flow.toml");
+    let text = std::fs::read_to_string(&toml).unwrap().replace("[projects.demo]\n", "[projects.demo]\nrepo = \"me/demo\"\n");
+    std::fs::write(&toml, text).unwrap();
+    let env = Env::load(env.paths.config_dir.clone()).unwrap();
+    let a = Automation::load(&env.paths.automations_dir().join("demo.md")).unwrap();
+
+    // Without the skill installed the run fails before doing anything.
+    let reqs = collect(&env, &env.db().unwrap(), &a, &CollectOpts::default()).unwrap();
+    let run = flow_runner::execute(&env, &reqs[0], flow_runner::prepare(&env, &reqs[0]).unwrap()).unwrap();
+    assert_eq!(run.status, RunStatus::Failed);
+    assert!(run.reason.unwrap().contains("flow-pr"), "clear install hint");
+    assert!(run.worktree.is_none());
+
+    flow_core::skills::install(flow_core::skills::bundled("flow-pr").unwrap(), &env.paths.skills_dir()).unwrap();
+    let run = flow_runner::execute(&env, &reqs[0], flow_runner::prepare(&env, &reqs[0]).unwrap()).unwrap();
+    assert_eq!(run.status, RunStatus::Succeeded, "{:?}", run.reason);
+    assert_eq!(run.pr_url.as_deref(), Some("https://github.com/me/demo/pull/7"));
+    let branch = run.branch.clone().unwrap();
+    sh(&gh_remote, &["rev-parse", "--verify", &branch]);
+    let gh_args = std::fs::read_to_string(base.join("gh.txt")).unwrap();
+    assert!(gh_args.contains("--repo\nme/demo") && gh_args.contains("--draft") && gh_args.contains("Fix the thing"), "{gh_args}");
+    let args = std::fs::read_to_string(base.join("root/args.txt")).unwrap();
+    assert!(args.contains("flow-pr"), "prompt asks for the skill");
+    let wt = Path::new(run.worktree.as_deref().unwrap());
+    assert!(wt.join(".claude/skills/flow-pr/SKILL.md").exists());
+    // .flow/ is never committed.
+    let tracked = std::process::Command::new("git").arg("-C").arg(wt).args(["ls-files"]).output().unwrap();
+    assert!(!String::from_utf8_lossy(&tracked.stdout).contains(".flow"));
+}

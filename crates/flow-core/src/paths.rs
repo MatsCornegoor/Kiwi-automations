@@ -44,6 +44,9 @@ impl Paths {
     pub fn connectors_dir(&self) -> PathBuf {
         self.config_dir.join("connectors")
     }
+    pub fn skills_dir(&self) -> PathBuf {
+        self.config_dir.join("skills")
+    }
     pub fn repos_dir(&self) -> PathBuf {
         self.root.join("repos")
     }
@@ -95,6 +98,7 @@ impl Paths {
             self.config_dir.clone(),
             self.automations_dir(),
             self.connectors_dir(),
+            self.skills_dir(),
             self.root.clone(),
             self.repos_dir(),
             self.worktrees_dir(),

@@ -57,6 +57,9 @@ pub struct Meta {
     /// Commit changes Claude left uncommitted (default true).
     #[serde(default = "yes")]
     pub autocommit: bool,
+    /// Open a pull request with the `flow-pr` skill when the run made commits.
+    #[serde(default)]
+    pub pull_request: Option<PullRequest>,
     #[serde(default)]
     pub on_success: Vec<BTreeMap<String, Value>>,
     #[serde(default)]
@@ -90,6 +93,23 @@ pub struct Trigger {
     #[serde(default = "yes")]
     pub backfill: bool,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PullRequest {
+    /// Open as a draft (default true).
+    #[serde(default = "yes")]
+    pub draft: bool,
+}
+
+impl Default for PullRequest {
+    fn default() -> Self {
+        PullRequest { draft: true }
+    }
+}
+
+/// The skill used for pull requests.
+pub const PR_SKILL: &str = "flow-pr";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -524,6 +544,7 @@ impl Default for Meta {
             isolation: IsolationMode::Standard,
             push: false,
             autocommit: true,
+            pull_request: None,
             on_success: vec![],
             on_failure: vec![],
             cleanup: Cleanup::KeepIfChanged,
@@ -619,6 +640,11 @@ pub fn to_markdown(meta: &Meta, prompt: &str) -> String {
     if !meta.autocommit {
         m.insert(s("autocommit"), Y::Bool(false));
     }
+    if let Some(pr) = &meta.pull_request {
+        let mut pm = Mapping::new();
+        pm.insert(s("draft"), Y::Bool(pr.draft));
+        m.insert(s("pull_request"), Y::Mapping(pm));
+    }
     for (key, list) in [("on_success", &meta.on_success), ("on_failure", &meta.on_failure)] {
         if !list.is_empty() {
             m.insert(s(key), serde_yaml::to_value(list).unwrap_or(Y::Null));
@@ -649,6 +675,7 @@ mod form_tests {
         meta.claude.model = Some("sonnet".into());
         meta.claude.max_budget_usd = Some(2.5);
         meta.push = true;
+        meta.pull_request = Some(PullRequest { draft: false });
         meta.isolation = IsolationMode::Strict;
         meta.on_success = vec![[("github.comment".to_string(), Value::String("done {{ run.branch }}".into()))].into_iter().collect()];
         meta.enabled = true;
@@ -660,6 +687,7 @@ mod form_tests {
         assert_eq!(a.meta.isolation, IsolationMode::Strict);
         assert_eq!(a.on_success().unwrap()[0].action, "comment");
         assert!(a.meta.enabled && a.meta.push && a.meta.autocommit);
+        assert_eq!(a.meta.pull_request, Some(PullRequest { draft: false }));
         assert_eq!(a.prompt.trim(), "Fix {{ item.title }}");
         // Defaults are omitted.
         assert!(!text.contains("cleanup") && !text.contains("session") && !text.contains("autocommit"));

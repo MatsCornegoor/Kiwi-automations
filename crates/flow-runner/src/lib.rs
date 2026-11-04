@@ -5,6 +5,7 @@ pub mod claude;
 pub mod git;
 pub mod isolation;
 pub mod notify;
+pub mod pr;
 pub mod proxy;
 pub mod run;
 pub mod trigger;

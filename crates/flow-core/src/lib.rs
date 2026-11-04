@@ -9,6 +9,7 @@ pub mod paths;
 pub mod connector;
 pub mod schedule;
 pub mod secret;
+pub mod skills;
 pub mod template;
 
 pub use automation::Automation;
