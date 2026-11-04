@@ -252,28 +252,6 @@ pub fn page_title(ui: &mut Ui, title: &str, subtitle: Option<&str>) {
     ui.add_space(10.0);
 }
 
-pub fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(14.0);
-    ui.label(RichText::new(title).size(16.0).family(semibold()).color(pal(ui).fg));
-    ui.add_space(4.0);
-}
-
-/// Label column for forms, aligned to the top of its row. egui grids centre
-/// cells vertically, so the label reserves its width and paints its text at
-/// the row's top edge (the cell cursor), level with the first line of the
-/// input next to it.
-pub fn field_label(ui: &mut Ui, text: &str, help: Option<&str>) {
-    let color = pal(ui).fg;
-    let galley = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::new(14.0, medium()), color);
-    let top_left = ui.cursor().min;
-    ui.allocate_exact_size(egui::vec2(galley.size().x, 1.0), egui::Sense::hover());
-    let text_rect = egui::Rect::from_min_size(egui::pos2(top_left.x, top_left.y + 7.0), galley.size());
-    ui.painter().galley(text_rect.min, galley, color);
-    if let Some(h) = help {
-        ui.interact(text_rect, ui.scope_id().with(("field_label", text)), egui::Sense::hover()).on_hover_text(h);
-    }
-}
-
 pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
     let p = pal(ui);
     ui.add(egui::Button::new(RichText::new(text).color(p.primary_fg).family(medium())).fill(p.primary).stroke(Stroke::NONE))
@@ -317,12 +295,20 @@ pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T
     let p = pal(ui);
     let dark = ui.visuals().dark_mode;
     let mut changed = false;
+    // Measure first so the track can be laid out left-to-right even inside
+    // right-aligned rows (which would otherwise reverse the options).
+    let font = egui::FontId::new(13.5, medium());
+    let total: f32 = options
+        .iter()
+        .map(|(_, l)| ui.painter().layout_no_wrap(l.to_string(), font.clone(), p.fg).size().x + 24.0)
+        .sum::<f32>()
+        + 2.0 * options.len().saturating_sub(1) as f32;
     Frame::new().fill(p.muted).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(3)).show(ui, |ui| {
-        ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(egui::vec2(total, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             for (opt, label) in options {
                 let selected = value == opt;
-                let font = egui::FontId::new(13.5, medium());
+                let font = font.clone();
                 let galley = ui.painter().layout_no_wrap(label.to_string(), font.clone(), p.fg);
                 let size = egui::vec2(galley.size().x + 24.0, 28.0);
                 let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
@@ -645,4 +631,23 @@ pub fn theme_switch(ui: &mut Ui, value: &mut egui::ThemePreference) -> bool {
         });
     });
     changed
+}
+
+/// A settings row whose control is too wide for the right side: title and
+/// description, then the content full width underneath.
+pub fn settings_block<R>(ui: &mut Ui, first: bool, title: &str, desc: Option<&str>, content: impl FnOnce(&mut Ui) -> R) -> R {
+    let p = pal(ui);
+    if !first {
+        let y = ui.cursor().top();
+        ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, p.border));
+    }
+    ui.add_space(14.0);
+    ui.label(RichText::new(title).size(14.5).color(p.fg));
+    if let Some(d) = desc {
+        ui.add(egui::Label::new(RichText::new(d).size(13.0).color(p.muted_fg)).wrap());
+    }
+    ui.add_space(6.0);
+    let r = content(ui);
+    ui.add_space(14.0);
+    r
 }

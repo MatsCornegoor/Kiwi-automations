@@ -1,7 +1,7 @@
 //! Connectors: list, settings form, test fetch, add, and the authoring prompt.
 
 use crate::app::{FlowApp, Msg};
-use crate::widgets::{self, card, chips, field_label, section, ERR, OK, WARN};
+use crate::widgets::{self, card, chips, settings_block, settings_row, settings_section, ERR, OK, WARN};
 use eframe::egui::{self, ComboBox, Grid, RichText, TextEdit, Ui};
 use flow_core::connector::Connector;
 use flow_core::{builtin, config_edit, secret};
@@ -246,63 +246,54 @@ impl FlowApp {
             }
         });
 
-        section(ui, "Settings");
+        settings_section(ui, "Settings");
         let mut save = false;
-        card(ui, |ui| {
-            if m.settings.is_empty() {
-                ui.weak("This connector has no settings.");
-                return;
-            }
+        if m.settings.is_empty() {
+            settings_row(ui, true, "No settings", Some("This connector doesn't need any configuration."), |_| {});
+        } else {
             let st = &mut self.connectors;
-            Grid::new(("settings", &id)).num_columns(2).spacing([18.0, 10.0]).show(ui, |ui| {
-                for s in &m.settings {
-                    let label = s.label.clone().unwrap_or_else(|| s.key.clone());
-                    field_label(ui, &format!("{label}{}", if s.required { " *" } else { "" }), s.help.as_deref());
-                    let value = st.values.entry(s.key.clone()).or_default();
-                    ui.vertical(|ui| {
-                        match s.kind.as_str() {
-                            "bool" => {
-                                let mut on = value == "true";
-                                if ui.checkbox(&mut on, "").changed() {
-                                    *value = on.to_string();
-                                }
-                            }
-                            "secret" => {
-                                let stored = value.starts_with("keychain:") || value.starts_with("cmd:") || value.starts_with("env:");
-                                if stored {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(format!("Stored: {}", value)).monospace());
-                                        if ui.small_button("Replace").clicked() {
-                                            value.clear();
-                                        }
-                                    });
-                                } else {
-                                    ui.add(TextEdit::singleline(value).password(true).hint_text(s.placeholder.clone().unwrap_or_default()).desired_width(360.0));
-                                    if cfg!(target_os = "macos") {
-                                        let kc = st.use_keychain.entry(s.key.clone()).or_insert(true);
-                                        ui.checkbox(kc, "Store in macOS Keychain (recommended)");
-                                    }
-                                }
-                            }
-                            _ => {
-                                ui.add(TextEdit::singleline(value).hint_text(s.placeholder.clone().unwrap_or_default()).desired_width(360.0));
-                            }
+            for (i, s) in m.settings.iter().enumerate() {
+                let label = s.label.clone().unwrap_or_else(|| s.key.clone());
+                let title = format!("{label}{}", if s.required { " *" } else { "" });
+                let value = st.values.entry(s.key.clone()).or_default();
+                let use_kc = st.use_keychain.entry(s.key.clone()).or_insert(s.kind == "secret" && cfg!(target_os = "macos"));
+                settings_row(ui, i == 0, &title, s.help.as_deref(), |ui| match s.kind.as_str() {
+                    "bool" => {
+                        let mut on = value == "true";
+                        if widgets::toggle(ui, &mut on).changed() {
+                            *value = on.to_string();
                         }
-                        if let Some(h) = &s.help {
-                            ui.label(RichText::new(h).small().weak());
+                    }
+                    "secret" => {
+                        let stored = value.starts_with("keychain:") || value.starts_with("cmd:") || value.starts_with("env:");
+                        if stored {
+                            if ui.button("Replace").clicked() {
+                                value.clear();
+                            }
+                            ui.label(RichText::new(format!("Stored: {}", value)).color(widgets::pal(ui).muted_fg));
+                        } else {
+                            ui.vertical(|ui| {
+                                ui.add(TextEdit::singleline(value).password(true).hint_text(s.placeholder.clone().unwrap_or_default()).desired_width(300.0));
+                                if cfg!(target_os = "macos") {
+                                    ui.checkbox(use_kc, "Store in macOS Keychain");
+                                }
+                            });
                         }
-                    });
-                    ui.end_row();
+                    }
+                    _ => {
+                        ui.add(TextEdit::singleline(value).hint_text(s.placeholder.clone().unwrap_or_default()).desired_width(300.0));
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                if widgets::primary_button(ui, "Save settings").clicked() {
+                    save = true;
+                }
+                if let Some(e) = &st.error {
+                    ui.colored_label(ERR, e);
                 }
             });
-            ui.add_space(6.0);
-            if widgets::primary_button(ui, "Save settings").clicked() {
-                save = true;
-            }
-            if let Some(e) = &st.error {
-                ui.colored_label(ERR, e);
-            }
-        });
+        }
         if save {
             let res = (|| -> anyhow::Result<()> {
                 let file = env.paths.config_file();
@@ -332,47 +323,46 @@ impl FlowApp {
         }
 
         if !m.provides.sources.is_empty() {
-            section(ui, "Try it");
+            settings_section(ui, "Try it");
             let mut run_test = false;
-            card(ui, |ui| {
-                let st = &mut self.connectors;
+            let st = &mut self.connectors;
+            settings_block(ui, true, "Fetch sample items", Some("Calls the connector with this query and shows what an automation would receive."), |ui| {
                 ui.horizontal(|ui| {
                     ComboBox::from_id_salt("test_src").selected_text(&st.test_source).show_ui(ui, |ui| {
                         for s in &m.provides.sources {
                             ui.selectable_value(&mut st.test_source, s.clone(), s);
                         }
                     });
-                    ui.add(TextEdit::singleline(&mut st.test_query).font(egui::TextStyle::Monospace).desired_width(360.0));
+                    ui.add(TextEdit::singleline(&mut st.test_query).font(egui::TextStyle::Monospace).desired_width(240.0));
                     if ui.button("Fetch").clicked() {
                         run_test = true;
                     }
                 });
-                if let Some((tid, res)) = &st.test_result {
-                    if tid == &id {
-                        ui.add_space(4.0);
-                        match res {
-                            Ok(items) if items.is_empty() => {
-                                ui.weak("No items.");
-                            }
-                            Ok(items) => {
-                                for it in items.iter().take(20) {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(&it.id).monospace().small());
-                                        let title = it.str("title").unwrap_or("").to_string();
-                                        match it.str("url") {
-                                            Some(u) => ui.hyperlink_to(title, u),
-                                            None => ui.label(title),
-                                        };
-                                    });
-                                }
-                            }
-                            Err(e) => {
-                                ui.colored_label(ERR, e);
+            });
+            if let Some((tid, res)) = &st.test_result {
+                if tid == &id {
+                    settings_block(ui, false, "Result", None, |ui| match res {
+                        Ok(items) if items.is_empty() => {
+                            ui.weak("No items.");
+                        }
+                        Ok(items) => {
+                            for it in items.iter().take(20) {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&it.id).monospace().small());
+                                    let title = it.str("title").unwrap_or("").to_string();
+                                    match it.str("url") {
+                                        Some(u) => ui.hyperlink_to(title, u),
+                                        None => ui.label(title),
+                                    };
+                                });
                             }
                         }
-                    }
+                        Err(e) => {
+                            ui.colored_label(ERR, e);
+                        }
+                    });
                 }
-            });
+            }
             if run_test {
                 let st = &self.connectors;
                 match serde_json::from_str::<serde_json::Value>(&st.test_query) {
@@ -393,9 +383,8 @@ impl FlowApp {
         }
 
         if !m.provides.actions.is_empty() {
-            section(ui, "Use in automations");
-            card(ui, |ui| {
-                ui.weak("Pick this connector's source under When, its skills under Claude, and its actions under After the run:");
+            settings_section(ui, "Use in automations");
+            settings_block(ui, true, "Actions", Some("Pick these under After the run. Its source goes under When and its skills under Claude."), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for a in &m.provides.actions {
                         widgets::chip(ui, &format!("{id}.{a}"));

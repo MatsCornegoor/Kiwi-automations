@@ -1,8 +1,8 @@
 //! Projects: the repos automations run in.
 
 use crate::app::FlowApp;
-use crate::widgets::{self, card, field_label, ERR, OK};
-use eframe::egui::{self, Grid, RichText, TextEdit, Ui};
+use crate::widgets::{self, card, settings_block, settings_row, settings_section, ERR, OK};
+use eframe::egui::{self, RichText, TextEdit, Ui};
 use flow_core::config::ProjectConfig;
 use flow_core::config_edit;
 
@@ -115,58 +115,65 @@ impl FlowApp {
         if widgets::back_link(ui, "Projects").clicked() {
             action = Some("back");
         }
-        ui.label(RichText::new(form.original.clone().unwrap_or("New project".into())).size(24.0).family(widgets::semibold()));
-        ui.add_space(6.0);
-        card(ui, |ui| {
-            Grid::new("project").num_columns(2).spacing([18.0, 10.0]).show(ui, |ui| {
-                field_label(ui, "Name", None);
-                ui.add_enabled(form.original.is_none(), TextEdit::singleline(&mut form.name).hint_text("webshop").desired_width(260.0));
-                ui.end_row();
-                field_label(ui, "Source", Some("flow keeps its own mirror; your checkout is never modified"));
-                ui.vertical(|ui| {
-                    widgets::segmented(ui, &mut form.use_remote, &[(false, "Local folder"), (true, "Git remote")]);
-                    if form.use_remote {
-                        ui.add(TextEdit::singleline(&mut form.remote).hint_text("git@github.com:me/webshop.git").desired_width(420.0));
-                    } else {
-                        ui.horizontal(|ui| {
-                            ui.add(TextEdit::singleline(&mut form.path).hint_text("~/code/webshop").desired_width(360.0));
-                            if ui.button("Browse…").clicked() {
-                                if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                                    form.path = p.display().to_string();
-                                    if form.name.is_empty() {
-                                        form.name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                                    }
-                                }
-                            }
-                        });
-                    }
-                });
-                ui.end_row();
-                field_label(ui, "Base branch", None);
-                ui.add(TextEdit::singleline(&mut form.base).hint_text("main").desired_width(160.0));
-                ui.end_row();
-                field_label(ui, "GitHub repo", Some("owner/name — routes GitHub items to this project"));
-                ui.add(TextEdit::singleline(&mut form.repo).hint_text("me/webshop").desired_width(260.0));
-                ui.end_row();
-                field_label(ui, "Setup script", Some("Runs in every new worktree, e.g. to install dependencies"));
-                ui.add(TextEdit::multiline(&mut form.setup).hint_text("pnpm install --frozen-lockfile").desired_rows(2).desired_width(420.0).code_editor());
-                ui.end_row();
-                field_label(ui, "Network domains", Some("Extra domains Claude's commands may reach in this project (one per line)"));
-                ui.add(TextEdit::multiline(&mut form.domains).hint_text("registry.npmjs.org").desired_rows(2).desired_width(420.0).code_editor());
-                ui.end_row();
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if widgets::primary_button(ui, "Save").clicked() {
-                    action = Some("save");
-                }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(form.original.clone().unwrap_or("New project".into())).size(24.0).family(widgets::semibold()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if form.original.is_some() && widgets::danger_button(ui, "Remove project").clicked() {
                     action = Some("delete");
                 }
+                if widgets::primary_button(ui, "Save").clicked() {
+                    action = Some("save");
+                }
             });
-            if let Some(e) = &form.error {
-                ui.colored_label(ERR, e);
-            }
+        });
+        if let Some(e) = &form.error {
+            ui.colored_label(ERR, e);
+        }
+
+        settings_section(ui, "Project");
+        settings_row(ui, true, "Name", Some("Letters, digits, - and _."), |ui| {
+            ui.add_enabled(form.original.is_none(), TextEdit::singleline(&mut form.name).hint_text("webshop").desired_width(260.0));
+        });
+        settings_row(ui, false, "Source", Some("Flow keeps its own mirror; your checkout is never modified."), |ui| {
+            widgets::segmented(ui, &mut form.use_remote, &[(false, "Local folder"), (true, "Git remote")]);
+        });
+        if form.use_remote {
+            settings_row(ui, false, "Remote URL", None, |ui| {
+                ui.add(TextEdit::singleline(&mut form.remote).hint_text("git@github.com:me/webshop.git").desired_width(380.0));
+            });
+        } else {
+            settings_row(ui, false, "Folder", None, |ui| {
+                if ui.button("Browse…").clicked() {
+                    if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                        form.path = p.display().to_string();
+                        if form.name.is_empty() {
+                            form.name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        }
+                    }
+                }
+                ui.add(TextEdit::singleline(&mut form.path).hint_text("~/code/webshop").desired_width(320.0));
+            });
+        }
+        settings_row(ui, false, "Base branch", Some("New worktrees start from this branch."), |ui| {
+            ui.add(TextEdit::singleline(&mut form.base).hint_text("main").desired_width(160.0));
+        });
+        settings_row(ui, false, "GitHub repo", Some("owner/name. Routes GitHub items to this project and is used for pull requests."), |ui| {
+            ui.add(TextEdit::singleline(&mut form.repo).hint_text("me/webshop").desired_width(260.0));
+        });
+
+        settings_section(ui, "Runs");
+        settings_block(ui, true, "Setup script", Some("Runs in every new worktree, e.g. to install dependencies."), |ui| {
+            ui.add(
+                TextEdit::multiline(&mut form.setup)
+                    .hint_text("pnpm install --frozen-lockfile")
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .code_editor()
+                    .margin(egui::Margin::symmetric(10, 8)),
+            );
+        });
+        settings_block(ui, false, "Network domains", Some("Extra domains Claude's commands may reach in this project, one per line."), |ui| {
+            widgets::lines_edit(ui, &mut form.domains, "registry.npmjs.org", 2);
         });
         let file = env.paths.config_file();
         match action {
