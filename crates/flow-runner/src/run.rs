@@ -177,6 +177,7 @@ fn sh(
     wrapper: Option<&(PathBuf, Vec<String>)>,
     timeout: Duration,
     output: &Path,
+    envs: &[(String, String)],
 ) -> Result<String> {
     use wait_timeout::ChildExt;
     let mut cmd = match wrapper {
@@ -188,6 +189,7 @@ fn sh(
         None => Command::new("/bin/sh"),
     };
     let out_file = std::fs::File::create(output)?;
+    cmd.envs(envs.iter().map(|(k, v)| (k, v)));
     cmd.arg("-c")
         .arg(script)
         .current_dir(cwd)
@@ -228,7 +230,7 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
     // 1. precheck
     if let Some(check) = &a.meta.precheck {
         log.line(format!("precheck: {check}"));
-        if let Err(e) = sh(&run_dir, check, None, Duration::from_secs(120), &run_dir.join("precheck.log")) {
+        if let Err(e) = sh(&run_dir, check, None, Duration::from_secs(120), &run_dir.join("precheck.log"), &[]) {
             run.status = RunStatus::Skipped;
             run.reason = Some(format!("precheck failed: {e:#}"));
             log.line(format!("skipped: precheck failed: {e:#}"));
@@ -276,7 +278,7 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
         let p = env.registry.require(id)?;
         domains.extend(p.manifest.network.allowed_domains.iter().cloned());
     }
-    let (mcp_file, mcp_servers) = write_mcp(env, a, &run_dir)?;
+    let (mcp_file, mcp_servers, mcp_hosts) = write_mcp(env, a, &run_dir)?;
     let spec = isolation::Spec {
         mode: a.meta.isolation.clone(),
         root: &paths.root,
@@ -286,7 +288,7 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
         global: &env.cfg.isolation,
         allowed_tools: a.allowed_tools(),
         denied_tools: a.meta.claude.denied_tools.clone(),
-        allowed_domains: domains,
+        allowed_domains: domains.clone(),
         mcp_servers,
     };
     let wrapper = if a.meta.isolation == IsolationMode::Strict {
@@ -295,8 +297,25 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
         std::fs::write(&profile, isolation::seatbelt_profile(&spec, &tmp))?;
         let w = isolation::strict_wrapper(&profile)
             .context("isolation: strict needs macOS sandbox-exec; use `isolation: standard` on this platform")?;
-        log.line("isolation: strict (whole process under Seatbelt)");
+        log.line("isolation: strict (whole process under Seatbelt, network via allowlist proxy)");
         Some(w)
+    } else {
+        None
+    };
+    // Strict mode: the whole process may only talk to localhost, so run the
+    // allowlist proxy for Claude, its tools and the setup script.
+    let mut extra_env: Vec<(String, String)> = vec![];
+    let _proxy = if wrapper.is_some() {
+        let mut allow: Vec<String> = env.cfg.isolation.allowed_domains.clone();
+        allow.extend(domains.iter().cloned());
+        allow.extend(mcp_hosts.iter().cloned());
+        allow.extend(crate::proxy::CLAUDE_DOMAINS.iter().map(|s| s.to_string()));
+        allow.sort();
+        allow.dedup();
+        let p = crate::proxy::start(allow, Some(run_dir.join("proxy.log")))?;
+        log.line(format!("network proxy on {}", p.url()));
+        extra_env = p.env();
+        Some(p)
     } else {
         None
     };
@@ -305,7 +324,7 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
     if fresh_worktree {
         if let Some(setup) = &project.setup {
             log.line(format!("setup: {setup}"));
-            let out = sh(&worktree, setup, wrapper.as_ref(), Duration::from_secs(30 * 60), &run_dir.join("setup.log")).context("setup script")?;
+            let out = sh(&worktree, setup, wrapper.as_ref(), Duration::from_secs(30 * 60), &run_dir.join("setup.log"), &extra_env).context("setup script")?;
             if !out.trim().is_empty() {
                 log.line(format!("setup output:\n{}", last_lines(&out, 30)));
             }
@@ -349,6 +368,11 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
         None => None,
     };
     let mut system = SYSTEM_PROMPT.to_string();
+    system.push_str(&format!(
+        "\n\nTools you may use (everything else is denied): {}. Bash rules match the start of the command, \
+         so run allowed commands one at a time instead of chaining them with && or ;.",
+        a.allowed_tools().join(", ")
+    ));
     if let Some(extra) = &a.meta.claude.append_system_prompt {
         system.push_str("\n\n");
         system.push_str(extra);
@@ -363,7 +387,11 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
         max_budget_usd: a.meta.claude.max_budget_usd,
         append_system_prompt: Some(system),
         session,
-        env: claude::base_env(&claude_bin, token),
+        env: {
+            let mut e = claude::base_env(&claude_bin, token);
+            e.extend(extra_env.iter().cloned());
+            e
+        },
         wrapper: wrapper.clone(),
         timeout: a.timeout(),
         log_file: paths.log_file(&run.id),
@@ -381,8 +409,17 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
     ));
 
     // 8. outcome
+    let mut dirty = git::is_dirty(&worktree).unwrap_or(false);
+    if dirty && a.meta.autocommit && out.result.is_some() {
+        match git::commit_all(&worktree, &format!("flow: uncommitted changes from run {}", run.id)) {
+            Ok(()) => {
+                log.line("committed changes claude left uncommitted");
+                dirty = false;
+            }
+            Err(e) => log.line(format!("autocommit failed: {e:#}")),
+        }
+    }
     let ahead = git::commits_ahead(&worktree, &project.base).unwrap_or(0);
-    let dirty = git::is_dirty(&worktree).unwrap_or(false);
     run.changed = ahead > 0 || dirty;
     if dirty {
         log.line("worktree has uncommitted changes");
@@ -417,8 +454,9 @@ fn humanize(d: Duration) -> String {
     format!("{}m", d.as_secs() / 60)
 }
 
-/// Merge the MCP configs of used plugins into the run's mcp.json.
-fn write_mcp(env: &Env, a: &Automation, run_dir: &Path) -> Result<(Option<PathBuf>, Vec<String>)> {
+/// Merge the MCP configs of used plugins into the run's mcp.json. Returns
+/// the file, the server names and the hosts of HTTP servers.
+fn write_mcp(env: &Env, a: &Automation, run_dir: &Path) -> Result<(Option<PathBuf>, Vec<String>, Vec<String>)> {
     let mut servers = Map::new();
     for id in &a.meta.uses {
         let p = env.registry.require(id)?;
@@ -438,13 +476,20 @@ fn write_mcp(env: &Env, a: &Automation, run_dir: &Path) -> Result<(Option<PathBu
         }
     }
     if servers.is_empty() {
-        return Ok((None, vec![]));
+        return Ok((None, vec![], vec![]));
     }
     let names: Vec<String> = servers.keys().cloned().collect();
+    let hosts: Vec<String> = servers
+        .values()
+        .filter_map(|s| s["url"].as_str())
+        .filter_map(|u| u.split("://").nth(1))
+        .filter_map(|r| r.split(['/', ':']).next())
+        .map(String::from)
+        .collect();
     let file = run_dir.join("mcp.json");
     std::fs::write(&file, serde_json::to_string_pretty(&json!({ "mcpServers": servers }))?)?;
     restrict_file(&file);
-    Ok((Some(file), names))
+    Ok((Some(file), names, hosts))
 }
 
 fn restrict_dir(p: &Path) {

@@ -134,7 +134,7 @@ fn default_allow_write() -> Vec<String> {
 }
 
 pub const DEFAULT_CONFIG: &str = r#"# flow configuration — see PLAN.md
-root = "~/.flow"
+# root = "~/.flow"                        # the only folder Claude can touch
 max_concurrent_runs = 2
 notify = true
 # claude_token = "keychain:flow-claude"   # from `claude setup-token`
@@ -183,8 +183,12 @@ impl FlowConfig {
         Ok(())
     }
 
+    /// `FLOW_ROOT` wins over the config file (handy for tests and trials).
     pub fn root(&self) -> PathBuf {
-        expand(&self.root)
+        match std::env::var("FLOW_ROOT") {
+            Ok(r) if !r.is_empty() => expand(&r),
+            _ => expand(&self.root),
+        }
     }
 
     pub fn paths(&self, config_dir: PathBuf) -> Paths {

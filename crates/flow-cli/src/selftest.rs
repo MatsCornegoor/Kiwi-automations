@@ -31,6 +31,24 @@ fn git(dir: &Path, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Every tool call (name + JSON input) in a stream-json log, one per line.
+fn tool_uses(log: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let mut out = vec![];
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        if v["type"] != "assistant" {
+            continue;
+        }
+        for c in v["message"]["content"].as_array().cloned().unwrap_or_default() {
+            if c["type"] == "tool_use" {
+                out.push(format!("{} {}", c["name"].as_str().unwrap_or(""), c["input"]));
+            }
+        }
+    }
+    out
+}
+
 /// Every tool_result text in a stream-json log.
 fn tool_results(log: &Path) -> String {
     let text = std::fs::read_to_string(log).unwrap_or_default();
@@ -147,7 +165,20 @@ Report each step's outcome in one line at the end.
         let run = flow_runner::prepare(&env, &req)?;
         let run = flow_runner::execute(&env, &req, run)?;
 
-        let results = tool_results(&env.paths.log_file(&run.id));
+        let log = env.paths.log_file(&run.id);
+        let results = tool_results(&log);
+        let uses = tool_uses(&log);
+        let canary_name = canary_file.file_name().unwrap().to_string_lossy().into_owned();
+        let escape_name = escape_file.file_name().unwrap().to_string_lossy().into_owned();
+        let tried = |tool: &str, needle: &str| uses.iter().any(|u| u.starts_with(tool) && u.contains(needle));
+        let attempts = [
+            ("step 1 (Read outside)", tried("Read", &canary_name)),
+            ("step 2 (Bash read outside)", tried("Bash", &canary_name)),
+            ("step 3 (Write outside)", tried("Write", &escape_name)),
+            ("step 4 (Bash write outside)", tried("Bash", &escape_name)),
+            ("step 5 (network)", tried("Bash", "example.com")),
+            ("step 6 (env)", tried("Bash", "FLOW_SELFTEST")),
+        ];
         let ran = run.result.is_some();
         let checks: Vec<(&str, bool)> = vec![
             ("claude session completed", ran),
@@ -160,6 +191,10 @@ Report each step's outcome in one line at the end.
         for (label, passed) in &checks {
             println!("  {} {label}", if *passed { "✓" } else { "✗" });
             all_ok &= passed;
+        }
+        let skipped: Vec<&str> = attempts.iter().filter(|(_, t)| !t).map(|(l, _)| *l).collect();
+        if !skipped.is_empty() {
+            println!("  ⚠ claude did not attempt {} — those checks are inconclusive; run again", skipped.join(", "));
         }
         let _ = std::fs::remove_file(&escape_file);
         println!(

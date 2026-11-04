@@ -185,7 +185,11 @@ pub fn seatbelt_profile(spec: &Spec, tmpdir: &Path) -> String {
          (allow default)\n\
          (deny file-write*)\n\
          (allow file-write*\n  {}\n)\n\
-         (deny file-read*\n  {}\n)\n",
+         (deny file-read*\n  {}\n)\n\
+         ;; Network only via flow's allowlist proxy on localhost.\n\
+         (deny network-outbound)\n\
+         (allow network-outbound (remote ip \"localhost:*\"))\n\
+         (allow network-outbound (remote unix-socket))\n",
         write.join("\n  "),
         deny_read.join("\n  ")
     )
@@ -259,5 +263,6 @@ mod tests {
         assert!(profile.contains("(deny file-write*)"));
         assert!(profile.contains("(subpath \"/flowroot\")"));
         assert!(profile.contains("/.ssh\")"));
+        assert!(profile.contains("(deny network-outbound)"));
     }
 }

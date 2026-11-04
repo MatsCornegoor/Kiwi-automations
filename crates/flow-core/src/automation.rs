@@ -54,6 +54,9 @@ pub struct Meta {
     /// Push the branch to the project's remote when the run made commits.
     #[serde(default)]
     pub push: bool,
+    /// Commit changes Claude left uncommitted (default true).
+    #[serde(default = "yes")]
+    pub autocommit: bool,
     #[serde(default)]
     pub on_success: Vec<BTreeMap<String, Value>>,
     #[serde(default)]

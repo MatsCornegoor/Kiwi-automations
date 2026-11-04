@@ -85,6 +85,18 @@ pub fn is_dirty(worktree: &Path) -> Result<bool> {
     Ok(!git(worktree, &["status", "--porcelain"])?.is_empty())
 }
 
+/// `git add -A && git commit`, with a fallback identity.
+pub fn commit_all(worktree: &Path, message: &str) -> Result<()> {
+    git(worktree, &["add", "-A"])?;
+    let has_identity = git(worktree, &["config", "user.email"]).map(|s| !s.is_empty()).unwrap_or(false);
+    if has_identity {
+        git(worktree, &["commit", "-q", "--no-verify", "-m", message])?;
+    } else {
+        git(worktree, &["-c", "user.name=flow", "-c", "user.email=flow@localhost", "commit", "-q", "--no-verify", "-m", message])?;
+    }
+    Ok(())
+}
+
 pub fn push(mirror: &Path, branch: &str) -> Result<()> {
     git(mirror, &["push", "--force-with-lease", "origin", &format!("{branch}:{branch}")]).map(|_| ())
 }
