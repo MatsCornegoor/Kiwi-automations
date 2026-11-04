@@ -302,3 +302,24 @@ pub fn doctor(config_dir: &Path) -> Result<()> {
     println!("\nall good — `flow selftest` verifies the isolation with real Claude sessions");
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plist_is_valid() {
+        let text = plist(Path::new("/opt/flow/flowd"), Path::new("/Users/me/.config/flow"), Path::new("/Users/me/.flow/logs/flowd.log"), "/usr/bin:/bin&x");
+        assert!(text.contains("<string>/opt/flow/flowd</string>"));
+        assert!(text.contains("/usr/bin:/bin&amp;x"));
+        if cfg!(target_os = "macos") {
+            let dir = std::env::temp_dir().join(format!("flow-plist-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let f = dir.join("t.plist");
+            std::fs::write(&f, &text).unwrap();
+            let ok = Command::new("plutil").arg("-lint").arg(&f).status().unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(ok.success());
+        }
+    }
+}

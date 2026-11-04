@@ -74,8 +74,20 @@ impl Paths {
     pub fn db_file(&self) -> PathBuf {
         self.root.join("flow.db")
     }
+    /// The daemon socket. Unix socket paths are limited to ~104 bytes, so a
+    /// long root falls back to a short, root-specific path in /tmp.
     pub fn socket(&self) -> PathBuf {
-        self.root.join("flowd.sock")
+        let p = self.root.join("flowd.sock");
+        if p.as_os_str().len() < 100 {
+            return p;
+        }
+        // FNV-1a of the root path keeps different roots apart.
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in self.root.to_string_lossy().bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        PathBuf::from(format!("/tmp/flowd-{h:016x}.sock"))
     }
 
     pub fn ensure(&self) -> std::io::Result<()> {
