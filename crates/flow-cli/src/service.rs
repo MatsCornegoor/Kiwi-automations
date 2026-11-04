@@ -128,6 +128,59 @@ pub fn uninstall() -> Result<()> {
     Ok(())
 }
 
+pub fn ui_url(env: &Env) -> String {
+    format!("http://127.0.0.1:{}", env.cfg.ui_port)
+}
+
+fn open_url(url: &str) {
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let _ = Command::new(opener).arg(url).status();
+}
+
+pub fn open_ui(config_dir: &Path) -> Result<()> {
+    let env = Env::load(config_dir.to_path_buf())?;
+    if !env.cfg.ui {
+        bail!("the web UI is disabled (ui = false in flow.toml)");
+    }
+    flowd::request(&env.paths.socket(), &flowd::Request::Ping).context("flowd is not running; start it with `flow up` or `flow install`")?;
+    let url = ui_url(&env);
+    println!("{url}");
+    open_url(&url);
+    Ok(())
+}
+
+/// One command: init if needed, doctor, then the daemon + UI in the foreground.
+pub fn up(config_dir: &Path, no_check: bool, open: bool) -> Result<()> {
+    if !config_dir.join("flow.toml").exists() {
+        crate::init::run(config_dir, false)?;
+        println!();
+    }
+    if !no_check {
+        if let Err(e) = doctor(config_dir) {
+            eprintln!("\nwarning: {e:#} — starting anyway (use --no-check to skip)\n");
+        }
+        println!();
+    }
+    let env = Env::load(config_dir.to_path_buf())?;
+    if flowd::request(&env.paths.socket(), &flowd::Request::Ping).is_ok() {
+        bail!("flowd is already running (background service?) — `flow status`, or `flow uninstall` to stop it");
+    }
+    if env.cfg.ui {
+        let url = ui_url(&env);
+        println!("flow is up → {url}   (Ctrl-C to stop)\n");
+        if open {
+            let u = url.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                open_url(&u);
+            });
+        }
+    } else {
+        println!("flow is up (UI disabled)   (Ctrl-C to stop)\n");
+    }
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(flowd::serve(config_dir.to_path_buf()))
+}
+
 fn fmt_time(v: &serde_json::Value) -> String {
     v.as_str()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
@@ -145,6 +198,9 @@ pub fn status(config_dir: &Path) -> Result<()> {
                 fmt_time(&v["started"]),
                 v["max_concurrent_runs"]
             );
+            if env.cfg.ui {
+                println!("ui:    {}", ui_url(&env));
+            }
             let active = v["active"].as_array().cloned().unwrap_or_default();
             if !active.is_empty() {
                 println!("\nactive runs:");

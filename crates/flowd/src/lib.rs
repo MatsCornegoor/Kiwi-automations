@@ -18,6 +18,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use tokio::sync::{Mutex, Semaphore};
 
+mod http;
+
 pub const TICK: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,7 +53,7 @@ struct State {
 }
 
 #[derive(Clone)]
-struct Daemon {
+pub(crate) struct Daemon {
     config_dir: PathBuf,
     state: Arc<Mutex<State>>,
     global: Arc<Semaphore>,
@@ -93,7 +95,7 @@ pub fn describe_trigger(a: &Automation) -> String {
 }
 
 impl Daemon {
-    fn env(&self) -> Result<Env> {
+    pub(crate) fn env(&self) -> Result<Env> {
         Env::load(self.config_dir.clone())
     }
 
@@ -249,7 +251,7 @@ impl Daemon {
         Ok(())
     }
 
-    async fn handle(&self, req: Request) -> Value {
+    pub(crate) async fn handle(&self, req: Request) -> Value {
         match self.handle_inner(req).await {
             Ok(v) => v,
             Err(e) => json!({ "ok": false, "error": format!("{e:#}") }),
@@ -356,6 +358,16 @@ pub async fn serve(config_dir: PathBuf) -> Result<()> {
             tokio::time::sleep(TICK).await;
         }
     });
+
+    if env.cfg.ui {
+        let port = env.cfg.ui_port;
+        let d = daemon.clone();
+        tokio::spawn(async move {
+            if let Err(e) = http::serve(d, port).await {
+                tracing::error!("web UI failed: {e:#}");
+            }
+        });
+    }
 
     shutdown_signal().await;
     tracing::info!("flowd stopping");

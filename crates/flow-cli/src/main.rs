@@ -30,6 +30,18 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
+    /// Start everything in the foreground: init if needed, check, then run the
+    /// daemon and web UI (Ctrl-C to stop).
+    Up {
+        /// Skip `flow doctor` checks.
+        #[arg(long)]
+        no_check: bool,
+        /// Open the web UI in the browser once it's up.
+        #[arg(long)]
+        open: bool,
+    },
+    /// Open the web UI in the browser.
+    Ui,
     /// Install the background service (launchd on macOS, systemd --user on Linux).
     Install,
     /// Remove the background service.
@@ -77,14 +89,16 @@ enum Cmd {
 }
 
 fn main() {
+    let cli = Cli::parse();
+    // `flow up` runs the daemon in the foreground: show its log.
+    let default_level = if matches!(cli.cmd, Cmd::Up { .. }) { "info" } else { "warn" };
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("FLOW_LOG").unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+            tracing_subscriber::EnvFilter::try_from_env("FLOW_LOG").unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default_level)),
         )
         .with_target(false)
-        .without_time()
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .init();
-    let cli = Cli::parse();
     if let Err(e) = run(cli) {
         eprintln!("error: {e:#}");
         std::process::exit(1);
@@ -98,6 +112,8 @@ fn run(cli: Cli) -> Result<()> {
         .unwrap_or_else(flow_core::Paths::config_dir_default);
     match cli.cmd {
         Cmd::Init { force } => init::run(&config_dir, force),
+        Cmd::Up { no_check, open } => service::up(&config_dir, no_check, open),
+        Cmd::Ui => service::open_ui(&config_dir),
         Cmd::Install => service::install(&config_dir),
         Cmd::Uninstall => service::uninstall(),
         Cmd::Status => service::status(&config_dir),

@@ -8,20 +8,44 @@ Local Claude Code automations, written in Rust. Plugins (GitHub, Todoist, timers
 
 The design is in [PLAN.md](PLAN.md).
 
-## Install
+## Install and run
 
 ```sh
-cargo install --path crates/flow-cli      # flow
-cargo install --path crates/flowd         # flowd
-cargo install --path plugins/github       # flow-github
-cargo install --path plugins/todoist      # flow-todoist
-cargo install --path plugins/timer        # flow-timer
-
-flow init        # ~/.config/flow/flow.toml, built-in plugins, example automations
-flow doctor      # checks claude, git, sandbox, projects, plugins, automations
-flow selftest    # real Claude sessions try to escape the isolation; all must fail
-flow install     # launchd agent (macOS) / systemd --user unit (Linux)
+make install     # flow, flowd and the built-in plugins → ~/.cargo/bin
+flow up --open   # one command: init if needed, checks, daemon + web UI (Ctrl-C to stop)
 ```
+
+`flow up` runs everything in the foreground. To keep flow running whenever you're logged in, use the background service instead:
+
+```sh
+flow install     # launchd agent (macOS) / systemd --user unit (Linux)
+flow ui          # open the web UI
+flow status
+```
+
+Useful checks: `flow doctor` covers claude, git, the sandbox, projects, plugins and automations. `flow selftest` starts real Claude sessions that try to escape the isolation; every attempt must fail.
+
+## Web UI
+
+`flowd` serves a dashboard at `http://127.0.0.1:7878` (`ui_port` in flow.toml, `ui = false` turns it off). From the dashboard you can:
+- see automations with an on/off switch and a "Run now" button, and edit them with validation on save
+- browse run history with filters
+- watch a run live: Claude's tool calls, sandbox denials, the result, the prompt, and the setup, stderr and network logs
+- rerun a run, open its worktree in your editor or Orca, and see plugins and projects
+
+The server binds to loopback only, rejects non-localhost `Host` headers, and requires a per-process token on every request that changes something.
+
+## Development
+
+```sh
+make dev         # debug build + isolated dev instance (.dev/) with a demo project, UI on :7879
+make dev-fake    # same, but a fake `claude` streams a scripted session (no API cost)
+make dev-watch   # rebuild + restart on Rust changes (cargo install cargo-watch)
+make dev-reset   # wipe .dev/
+make test lint
+```
+
+The dev instance never touches `~/.config/flow` or `~/.flow`, so it can run next to your real one. The UI page is read from `crates/flowd/ui/index.html` on every request, so you can edit the HTML and reload without rebuilding. Options are listed in `scripts/dev.sh --help`.
 
 Requirements: Claude Code (`claude`) logged in, `git`, and macOS (Seatbelt) or Linux with `bubblewrap` and `socat`.
 
@@ -169,7 +193,7 @@ A per-run proxy enforces the domain allowlist, and `HTTPS_PROXY` points Claude a
 ## CLI
 
 ```
-flow init | install | uninstall | status | doctor | selftest [--strict]
+flow up [--open] | ui | init | install | uninstall | status | doctor | selftest [--strict]
 flow automations list | show | create | edit | enable | disable | run [--dry-run|--daemon|--all|--item|--project] | runs | remove
 flow runs [--failed] [--automation] [--json]     flow logs <run> [-f] [--raw]
 flow rerun <run> [--here]                        flow open <run> [--orca]
@@ -184,7 +208,7 @@ Run ids accept unique prefixes, like git.
 crates/flow-plugin-sdk   protocol types + serve()
 crates/flow-core         config, automations, schedules, dedupe/state (SQLite), plugin host, built-ins
 crates/flow-runner       mirrors, worktrees, isolation settings, Seatbelt profile, proxy, claude, actions
-crates/flowd             scheduler, run queue (global + per-project limits), unix socket API
+crates/flowd             scheduler, run queue (global + per-project limits), unix socket API, web UI (ui/index.html)
 crates/flow-cli          `flow`
 plugins/{github,todoist,timer}
 ```

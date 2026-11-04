@@ -27,6 +27,11 @@ pub struct FlowConfig {
     /// Command used by `flow open` (default: `open` on macOS, `xdg-open` on Linux).
     #[serde(default)]
     pub open_command: Option<String>,
+    /// Serve the web UI from flowd (on 127.0.0.1 only).
+    #[serde(default = "yes")]
+    pub ui: bool,
+    #[serde(default = "default_ui_port")]
+    pub ui_port: u16,
     #[serde(default)]
     pub isolation: IsolationConfig,
     #[serde(default)]
@@ -106,6 +111,9 @@ fn default_root() -> String {
 fn default_concurrency() -> usize {
     2
 }
+fn default_ui_port() -> u16 {
+    std::env::var("FLOW_UI_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(7878)
+}
 fn default_base() -> String {
     "main".into()
 }
@@ -137,6 +145,8 @@ pub const DEFAULT_CONFIG: &str = r#"# flow configuration — see PLAN.md
 # root = "~/.flow"                        # the only folder Claude can touch
 max_concurrent_runs = 2
 notify = true
+ui = true                                 # web UI at http://127.0.0.1:<ui_port>
+ui_port = 7878
 # claude_token = "keychain:flow-claude"   # from `claude setup-token`
 
 [isolation]
