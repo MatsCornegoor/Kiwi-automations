@@ -158,7 +158,10 @@ pub fn apply_theme(ctx: &egui::Context) {
         ctx.style_mut_of(theme, |style| {
             style.visuals = visuals(p, dark);
             style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-            style.spacing.button_padding = egui::vec2(12.0, 6.0);
+            // 7.5 + 17 (14px text row) + 7.5 fills the 32px button height
+            // exactly. Button text follows the parent layout's alignment, so
+            // any slack would put it off-centre in top-aligned rows.
+            style.spacing.button_padding = egui::vec2(12.0, 7.5);
             style.spacing.interact_size.y = 32.0;
             style.spacing.menu_margin = Margin::same(6);
             use egui::{FontId, TextStyle};
