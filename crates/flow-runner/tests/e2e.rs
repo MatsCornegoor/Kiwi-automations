@@ -120,3 +120,22 @@ fn precheck_failure_skips_and_delete_cleanup_removes() {
     assert_eq!(run.status, RunStatus::Succeeded);
     assert!(!Path::new(run.worktree.as_deref().unwrap()).exists(), "deleted");
 }
+
+#[test]
+fn session_reuse_resumes_in_the_same_worktree() {
+    let (dir, env, a) = setup("keep", "session: reuse\n");
+    let db = env.db().unwrap();
+    let mut runs = vec![];
+    for _ in 0..2 {
+        let reqs = collect(&env, &db, &a, &CollectOpts::default()).unwrap();
+        let run = flow_runner::prepare(&env, &reqs[0]).unwrap();
+        runs.push(flow_runner::execute(&env, &reqs[0], run).unwrap());
+    }
+    assert_eq!(runs[0].status, RunStatus::Succeeded);
+    assert_eq!(runs[1].status, RunStatus::Succeeded);
+    assert_eq!(runs[0].worktree, runs[1].worktree, "second run reuses the worktree");
+    assert_eq!(runs[0].branch, runs[1].branch);
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let args = std::fs::read_to_string(base.join("root/args.txt")).unwrap();
+    assert!(args.contains("--resume\n11111111-2222-4333-8444-555555555555"), "{args}");
+}

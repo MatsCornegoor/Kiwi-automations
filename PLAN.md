@@ -77,7 +77,7 @@ plugins/
 
 ### Crates
 
-`tokio`, `clap`, `serde`, `toml`, `serde_yaml` (frontmatter), `minijinja` (prompt templates), `rusqlite`, `reqwest`, `croner` (cron), `rrule`, `humantime`, `tracing`, `keyring`, `notify` (hot-reload).
+`tokio`, `clap`, `serde`, `toml`, `serde_yaml` (frontmatter), `minijinja` (prompt templates), `rusqlite`, `ureq` (plugins' HTTP), `croner` (cron), `rrule`, `humantime`, `tracing`, `wait-timeout`. Secrets resolve through `security` (keychain), env vars or a command, so no keyring crate is needed. Hot-reload works by re-reading config on every scheduler tick, so no file watcher is needed.
 
 ## Configuration
 
@@ -121,7 +121,8 @@ uses: [github]                      # plugins whose skills + MCP get attached
 skill: github:fix-issue
 claude:
   model: sonnet
-  max_turns: 40
+  max_budget_usd: 5               # `--max-turns` isn't a documented flag; budget + timeout cap runs instead
+  timeout: 45m
   allowed_tools: ["Read", "Glob", "Grep", "Edit", "Write", "Bash(pnpm test:*)", "Bash(git commit:*)"]
 isolation: standard                 # standard | strict
 on_success:
@@ -244,7 +245,7 @@ claude -p "<rendered prompt>" \
   --settings ~/.flow/runs/<run>/settings.json \
   --setting-sources project,local \
   --strict-mcp-config --mcp-config ~/.flow/runs/<run>/mcp.json \
-  --model <model> --max-turns <n>
+  --model <model> --max-budget-usd <usd>
 ```
 
 - `dontAsk` denies anything not explicitly allowed. **`bypassPermissions` is never used**, because it would also auto-approve sandbox escapes.
@@ -273,7 +274,7 @@ Each test runs as an automated run and checks that the operation is **refused**:
 
 - `flow install` writes a launchd **LaunchAgent** (`RunAtLoad`, `KeepAlive`), so `flowd` runs while you're logged in. On Linux it writes a `systemd --user` unit instead.
 - `flowd` stores `last_fired_at` for each automation. On startup or wake, a missed schedule fires **once** if it falls within `missed_run_grace`. Older misses are recorded as Skipped.
-- Changes to the automation files hot-reload through `notify`.
+- Changes to automations, plugins and projects are picked up on the next scheduler tick (every 20s).
 
 ## CLI
 
@@ -312,3 +313,18 @@ flow plugin test <id> <source> --query '{...}'
 2. **Providers:** Claude only, or a `provider` field so Codex and others can run too, as in Orca and bb?
 3. **Write-backs:** Should the defaults open PRs automatically, or only push branches and comment?
 4. **Strict isolation:** Is a nested Seatbelt profile enough, or is the dedicated macOS user worth the extra setup?
+
+## Implementation notes (2026-11-04)
+
+All milestones M0–M5 are implemented, apart from the optional web UI. Where the implementation differs from the plan:
+
+- **Run limits:** `claude -p` has no documented `--max-turns`, so runs are capped with `claude.max_budget_usd` (`--max-budget-usd`) and `claude.timeout`.
+- **Strict isolation:** macOS refuses nested Seatbelt sandboxes (`sandbox_apply: Operation not permitted`). Strict mode therefore:
+  - runs the whole process under flow's own profile
+  - only allows outbound connections to localhost
+  - starts a per-run allowlist proxy and sets `HTTPS_PROXY`
+  - turns off Claude Code's own Bash sandbox
+- **`autocommit`:** defaults to true. It commits whatever Claude left uncommitted so the branch carries the work.
+- **Tool hints:** the system prompt lists the allowed tools, so Claude runs commands one at a time instead of chaining a denied command.
+- **`flow selftest`:** this is how the M0 isolation tests are delivered. It runs real sessions that try to read and write outside the root, reach a domain that isn't allowlisted, and read a secret from flow's environment, then confirms that committing inside the worktree still works. It also flags steps the model didn't attempt, since those checks are inconclusive.
+- **Socket path:** if the daemon socket path would exceed the unix socket length limit, it falls back to `/tmp/flowd-<hash>.sock`.
