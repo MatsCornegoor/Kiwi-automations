@@ -134,6 +134,8 @@ impl FlowApp {
         let env = self.env.clone();
         let registry = env.as_ref().map(|e| e.registry.clone()).unwrap_or_default();
         let project_names: Vec<String> = env.as_ref().map(|e| e.cfg.projects.keys().cloned().collect()).unwrap_or_default();
+        let pr_skill_status = env.as_ref().map(|e| flow_core::skills::status(flow_core::skills::bundled("flow-pr").unwrap(), &e.paths.skills_dir()));
+        let mut install_pr_skill = false;
 
         // Header.
         let mut action: Option<&str> = None;
@@ -422,10 +424,25 @@ impl FlowApp {
         section(ui, "After the run");
         card(ui, |ui| {
             Grid::new("after").num_columns(2).spacing([18.0, 10.0]).show(ui, |ui| {
-                field_label(ui, "Git", None);
+                field_label(ui, "Pull request", Some("Claude writes the title and description with the flow-pr skill; Flow pushes the branch and opens the PR with your `gh` login"));
                 ui.vertical(|ui| {
-                    ui.checkbox(&mut form.autocommit, "Commit changes Claude left uncommitted");
-                    ui.checkbox(&mut form.push, "Push the branch to the project's remote");
+                    ui.checkbox(&mut form.pull_request, "Create a pull request (flow-pr skill)");
+                    if form.pull_request {
+                        ui.horizontal(|ui| {
+                            ui.add_space(24.0);
+                            ui.checkbox(&mut form.pr_draft, "Open as draft");
+                        });
+                        let installed = pr_skill_status == Some(flow_core::skills::Status::Installed) || pr_skill_status == Some(flow_core::skills::Status::Modified);
+                        if !installed {
+                            ui.horizontal(|ui| {
+                                ui.add_space(24.0);
+                                ui.colored_label(widgets::WARN, "The flow-pr skill isn't installed.");
+                                if ui.small_button("Install").clicked() {
+                                    install_pr_skill = true;
+                                }
+                            });
+                        }
+                    }
                 });
                 ui.end_row();
                 field_label(ui, "Worktree", None);
@@ -500,6 +517,14 @@ impl FlowApp {
             }
         }
 
+        if install_pr_skill {
+            if let Some(e) = &env {
+                match flow_core::skills::install(flow_core::skills::bundled("flow-pr").unwrap(), &e.paths.skills_dir()) {
+                    Ok(_) => self.toast("Installed the flow-pr skill", false),
+                    Err(err) => self.toast(format!("{err:#}"), true),
+                }
+            }
+        }
         match action {
             Some("back") => {
                 self.page = Page::Automations;

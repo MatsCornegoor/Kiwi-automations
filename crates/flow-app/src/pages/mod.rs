@@ -3,6 +3,7 @@ pub mod connectors;
 pub mod projects;
 pub mod runs;
 pub mod settings;
+pub mod skills;
 
 use std::path::Path;
 

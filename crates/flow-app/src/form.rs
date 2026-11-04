@@ -104,8 +104,11 @@ pub struct AutomationForm {
 
     pub isolation: IsolationMode,
     pub session: SessionMode,
+    /// Not shown in the form (kept so hand-written values survive a save).
     pub push: bool,
     pub autocommit: bool,
+    pub pull_request: bool,
+    pub pr_draft: bool,
     pub cleanup: Cleanup,
 
     pub on_success: Vec<ActionRow>,
@@ -256,6 +259,8 @@ impl AutomationForm {
             session: m.session.clone(),
             push: m.push,
             autocommit: m.autocommit,
+            pull_request: m.pull_request.is_some(),
+            pr_draft: m.pull_request.as_ref().map(|p| p.draft).unwrap_or(true),
             cleanup: m.cleanup.clone(),
             on_success: action_rows(&m.on_success),
             on_failure: action_rows(&m.on_failure),
@@ -351,6 +356,7 @@ impl AutomationForm {
         m.session = self.session.clone();
         m.push = self.push;
         m.autocommit = self.autocommit;
+        m.pull_request = self.pull_request.then(|| flow_core::automation::PullRequest { draft: self.pr_draft });
         m.cleanup = self.cleanup.clone();
         m.on_success = action_list(&self.on_success)?;
         m.on_failure = action_list(&self.on_failure)?;

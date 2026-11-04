@@ -25,9 +25,10 @@ Requirements: Claude Code (`claude`) logged in, `git`, and macOS 11 or later. On
 
 | Page | What you do there |
 |---|---|
-| **Automations** | Turn automations on and off, run them now, and create or edit them in a form: when (manual, schedule, or connector items), where (projects), Claude settings (connectors, skill, model, budget, isolation, permissions), what happens after the run (git, cleanup, actions), and the prompt |
+| **Automations** | Turn automations on and off, run them now, and create or edit them in a form: when (manual, schedule, or connector items), where (projects), Claude settings (connectors, skill, model, budget, isolation, permissions), what happens after the run (pull request, cleanup, actions), and the prompt |
 | **Runs** | Filter the history and open a run to watch it live: Claude's messages, tool calls, sandbox denials and the result. Also the prompt and the flow, setup, stderr and network logs. You can rerun a run, or open its worktree in your editor or in Orca |
-| **Connectors** | A settings form per connector (secrets go to the macOS Keychain), a status check, "Try it" to fetch sample items, adding a connector from a folder, and **Copy "build a connector" prompt** |
+| **Connectors** | A settings form per connector (secrets go to the macOS Keychain), a status check, "Try it" to fetch sample items, adding a connector from a folder, and **Build a connector**, which fills in Flow's Claude base prompt for building connectors |
+| **Skills** | Install, update or remove the skills bundled with Flow (`flow-pr`), optionally also into `~/.claude/skills`, and see your own skills |
 | **Projects** | Add a local folder or a git remote, with base branch, GitHub repo, setup script and extra network domains |
 | **Settings** | Pause scheduling, start at login, parallel runs, notifications, Claude login token, network allowlist, and "Check setup" (`flow doctor`) |
 
@@ -57,6 +58,22 @@ make test lint
 ```
 
 The dev instance never touches `~/.config/flow` or `~/.flow`, so it can run next to your real Flow app. To check a page without clicking through the app: `FLOW_APP_SCREENSHOT=out.png FLOW_APP_PAGE=automation:demo-fix target/debug/flow-app` renders the page, saves a PNG and quits.
+
+## Pull requests
+
+Under **After the run**, choose **Create a pull request (flow-pr skill)**, or set it in the file:
+
+```yaml
+pull_request:
+  draft: true
+```
+
+Install the skill first, under **Skills** or with `flow skill install flow-pr`. Then:
+1. At the end of the run, Claude uses the skill to write the title and description to `.flow/pr.md`, following the repo's PR template and style. It doesn't push and has no GitHub credentials.
+2. Flow then pushes the branch and runs `gh pr create` outside the sandbox, using your own `gh` login. Local-path projects push to their `origin`.
+3. The link is stored on the run, shown in the app, and available to actions as `{{ run.pr_url }}`.
+
+The run is marked failed when the PR can't be opened. Runs without commits don't open a PR.
 
 ## Timer
 
@@ -199,6 +216,7 @@ flow automations list | show | create | edit | enable | disable | run [--dry-run
 flow runs [--failed] [--automation] [--json]     flow logs <run> [-f] [--raw]
 flow rerun <run> [--here]                        flow open <run> [--orca]
 flow connector list | prompt | add | fork | remove | test | act
+flow skill list | install <name> [--claude] | remove <name>
 ```
 
 Run ids accept unique prefixes, like git.
@@ -215,6 +233,7 @@ crates/flow-cli            `flow`
 connectors/{github,todoist}
 scripts/                   dev.sh, bundle-macos.sh
 docs/connector-prompt.md   prompt for building connectors with Claude Code
+skills/flow-pr             the bundled flow-pr skill
 ```
 
 ## Known limitations

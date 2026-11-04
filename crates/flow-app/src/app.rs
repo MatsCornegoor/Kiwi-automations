@@ -27,6 +27,7 @@ pub enum Page {
     Runs,
     Run(String),
     Connectors,
+    Skills,
     Projects,
     Settings,
 }
@@ -91,6 +92,8 @@ pub struct FlowApp {
     tray_pause: Option<CheckMenuItem>,
     quitting: Arc<AtomicBool>,
     screenshot: Option<(PathBuf, u32)>,
+    /// Scroll the page to the bottom (screenshot specs ending in `#bottom`).
+    scroll_bottom: bool,
 }
 
 pub struct Options {
@@ -148,6 +151,7 @@ impl FlowApp {
             tray_pause,
             quitting: Arc::new(AtomicBool::new(false)),
             screenshot: opts.screenshot.map(|p| (p, 0)),
+            scroll_bottom: false,
         };
         app.refresh();
         if let Some(p) = opts.page {
@@ -159,6 +163,13 @@ impl FlowApp {
     /// `automations`, `automation:<name>`, `new`, `runs`, `run:<id>`, `run:latest`,
     /// `connectors`, `connector:<id>`, `projects`, `settings`.
     fn open_page_spec(&mut self, spec: &str) {
+        let spec = match spec.strip_suffix("#bottom") {
+            Some(s) => {
+                self.scroll_bottom = true;
+                s
+            }
+            None => spec,
+        };
         let (kind, arg) = spec.split_once(':').unwrap_or((spec, ""));
         match kind {
             "automation" => self.edit_automation(Some(arg.to_string())),
@@ -172,6 +183,11 @@ impl FlowApp {
             "connector" => {
                 self.page = Page::Connectors;
                 self.connectors.select(arg);
+            }
+            "skills" => self.page = Page::Skills,
+            "build-connector" => {
+                self.page = Page::Connectors;
+                self.connectors.builder = Some(Default::default());
             }
             "projects" => self.page = Page::Projects,
             "project" => {
@@ -351,10 +367,11 @@ impl FlowApp {
         });
         ui.add_space(12.0);
         let active_runs = self.snapshot.as_ref().map(|s| s.active.len()).unwrap_or(0);
-        let items: [(&str, Page, String); 5] = [
+        let items: [(&str, Page, String); 6] = [
             ("Automations", Page::Automations, format!("{}", self.automations.len())),
             ("Runs", Page::Runs, if active_runs > 0 { format!("{active_runs} active") } else { String::new() }),
             ("Connectors", Page::Connectors, String::new()),
+            ("Skills", Page::Skills, String::new()),
             ("Projects", Page::Projects, self.env.as_ref().map(|e| e.cfg.projects.len().to_string()).unwrap_or_default()),
             ("Settings", Page::Settings, String::new()),
         ];
@@ -494,6 +511,11 @@ impl eframe::App for FlowApp {
                     }
                     quitting.store(true, Ordering::Relaxed);
                     ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
+                    // Test hook only: don't leave an engine behind.
+                    std::thread::spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        std::process::exit(0);
+                    });
                 })));
             }
             ctx.request_repaint();
@@ -540,10 +562,14 @@ impl eframe::App for FlowApp {
                         Page::Runs => self.page_runs(ui),
                         Page::Run(_) => self.page_run(ui),
                         Page::Connectors => self.page_connectors(ui),
+                        Page::Skills => self.page_skills(ui),
                         Page::Projects => self.page_projects(ui),
                         Page::Settings => self.page_settings(ui),
                     }
                     ui.add_space(30.0);
+                    if self.scroll_bottom {
+                        ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                    }
                 });
             });
         self.toasts(&ctx);

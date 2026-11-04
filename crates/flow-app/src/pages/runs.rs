@@ -10,48 +10,87 @@ use std::path::{Path, PathBuf};
 const STATUSES: [RunStatus; 5] = [RunStatus::Running, RunStatus::Queued, RunStatus::Succeeded, RunStatus::Failed, RunStatus::Skipped];
 
 impl FlowApp {
-    /// A clickable table of runs; returns the id of a clicked run.
+    /// A clickable table of runs spanning the full width; returns the id of a clicked run.
     pub fn runs_table(&self, ui: &mut Ui, runs: &[Run], show_automation: bool) -> Option<String> {
+        use egui_extras::{Column, TableBuilder};
         let mut clicked = None;
         card(ui, |ui| {
-            Grid::new(("runs", show_automation)).num_columns(7).striped(true).spacing([16.0, 8.0]).show(ui, |ui| {
-                for h in ["Status", "Run", if show_automation { "Automation" } else { "" }, "Project", "Started", "Duration", "Cost"] {
-                    ui.label(RichText::new(h).small().weak());
-                }
-                ui.end_row();
-                for r in runs {
-                    widgets::status_pill(ui, r.status);
-                    ui.vertical(|ui| {
-                        let link = ui.add(egui::Label::new(RichText::new(&r.id).monospace()).sense(egui::Sense::click()));
-                        if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            clicked = Some(r.id.clone());
-                        }
+            let mut t = TableBuilder::new(ui)
+                .id_salt(("runs", show_automation))
+                .striped(true)
+                .vscroll(false)
+                .sense(egui::Sense::click())
+                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                .column(Column::exact(96.0))
+                .column(Column::remainder().at_least(220.0).clip(true));
+            if show_automation {
+                t = t.column(Column::auto().at_least(110.0));
+            }
+            t.column(Column::auto().at_least(80.0))
+                .column(Column::exact(80.0))
+                .column(Column::exact(70.0))
+                .column(Column::exact(56.0))
+                .header(22.0, |mut h| {
+                    let mut heads = vec!["Status", "Run"];
+                    if show_automation {
+                        heads.push("Automation");
+                    }
+                    heads.extend(["Project", "Started", "Duration", "Cost"]);
+                    for name in heads {
+                        h.col(|ui| {
+                            ui.label(RichText::new(name).small().weak());
+                        });
+                    }
+                })
+                .body(|mut body| {
+                    for r in runs {
                         let mut note = vec![];
-                        if r.changed {
+                        if r.pr_url.is_some() {
+                            note.push("PR".to_string());
+                        } else if r.changed {
                             note.push("changed".to_string());
                         }
                         if let Some(i) = &r.item_id {
                             note.push(i.clone());
                         }
                         if let Some(reason) = &r.reason {
-                            note.push(reason.chars().take(70).collect());
+                            note.push(reason.chars().take(90).collect());
                         }
-                        if !note.is_empty() {
-                            ui.label(RichText::new(note.join(" · ")).small().weak());
-                        }
-                    });
-                    if show_automation {
-                        ui.label(&r.automation);
-                    } else {
-                        ui.label("");
+                        body.row(if note.is_empty() { 30.0 } else { 42.0 }, |mut row| {
+                            row.col(|ui| {
+                                widgets::status_pill(ui, r.status);
+                            });
+                            row.col(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new(&r.id).monospace());
+                                    if !note.is_empty() {
+                                        ui.add(egui::Label::new(RichText::new(note.join(" · ")).small().weak()).truncate());
+                                    }
+                                });
+                            });
+                            if show_automation {
+                                row.col(|ui| {
+                                    ui.label(&r.automation);
+                                });
+                            }
+                            row.col(|ui| {
+                                ui.label(&r.project);
+                            });
+                            row.col(|ui| {
+                                ui.label(widgets::ago(r.created_at)).on_hover_text(widgets::when(r.created_at));
+                            });
+                            row.col(|ui| {
+                                ui.label(widgets::duration(r));
+                            });
+                            row.col(|ui| {
+                                ui.label(widgets::cost(r.cost_usd));
+                            });
+                            if row.response().on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                clicked = Some(r.id.clone());
+                            }
+                        });
                     }
-                    ui.label(&r.project);
-                    ui.label(widgets::ago(r.created_at)).on_hover_text(widgets::when(r.created_at));
-                    ui.label(widgets::duration(r));
-                    ui.label(widgets::cost(r.cost_usd));
-                    ui.end_row();
-                }
-            });
+                });
         });
         clicked
     }
@@ -190,6 +229,11 @@ impl FlowApp {
                         if run.pushed { "  · pushed" } else { "" }
                     ),
                 );
+                if let Some(url) = &run.pr_url {
+                    ui.label(RichText::new("Pull request").weak());
+                    ui.hyperlink_to(url, url);
+                    ui.end_row();
+                }
                 kv(ui, "Worktree", run.worktree.clone().unwrap_or("–".into()));
                 kv(ui, "Started", format!("{} · {}", widgets::when(run.started_at.unwrap_or(run.created_at)), widgets::duration(&run)));
                 kv(ui, "Cost", format!("{}{}", widgets::cost(run.cost_usd), run.turns.map(|t| format!(" · {t} turns")).unwrap_or_default()));

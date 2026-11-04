@@ -36,16 +36,16 @@ trigger:
 route: "{{ item.repo }}"
 uses: [github]
 skill: github:fix-issue
-push: true
 claude:
   model: sonnet
   max_budget_usd: 5
   allowed_tools: ["Read", "Glob", "Grep", "Edit", "Write", "Skill", "TodoWrite",
                   "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)",
                   "Bash(git add:*)", "Bash(git commit:*)"]
+pull_request:
+  draft: true
 on_success:
-  - github.open_pr: { draft: true }
-  - github.comment: "flow drafted a fix on `{{ run.branch }}`."
+  - github.comment: "flow opened a draft fix: {{ run.pr_url }}"
 on_failure:
   - github.comment: "flow could not fix this automatically: {{ run.result }}"
 enabled: false
