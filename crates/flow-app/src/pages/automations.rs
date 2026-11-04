@@ -3,7 +3,7 @@
 use crate::app::{FlowApp, Page};
 use crate::form::{ActionRow, ProjectsMode, QueryRow, ScheduleMode, TriggerKind, WEEKDAYS};
 use crate::widgets::{self, card, field_label, section, ERR};
-use eframe::egui::{self, ComboBox, RichText, TextEdit, Ui};
+use eframe::egui::{self, ComboBox, Grid, RichText, TextEdit, Ui};
 use flow_core::automation::{Automation, Cleanup, IsolationMode, SessionMode};
 use flow_core::db::RunFilter;
 
@@ -169,7 +169,7 @@ impl FlowApp {
         // General.
         section(ui, "General");
         card(ui, |ui| {
-            ui.vertical(|ui| {
+            Grid::new("general").num_columns(2).spacing([18.0, 10.0]).show(ui, |ui| {
                 field_label(ui, "Name", Some("Used as the file name; letters, digits, - and _"));
                 ui.add_enabled(form.is_new, TextEdit::singleline(&mut form.name).hint_text("fix-issues").desired_width(320.0));
                 ui.end_row();
@@ -191,7 +191,7 @@ impl FlowApp {
                 &[(TriggerKind::Manual, "Manually"), (TriggerKind::Schedule, "On a schedule"), (TriggerKind::Source, "When a connector has new items")],
             );
             ui.add_space(6.0);
-            ui.vertical(|ui| match form.trigger {
+            Grid::new("when").num_columns(2).spacing([18.0, 10.0]).show(ui, |ui| match form.trigger {
                 TriggerKind::Manual => {
                     ui.weak("Runs only when you press Run now (or `flow automations run`).");
                     ui.end_row();
@@ -229,6 +229,7 @@ impl FlowApp {
                     ui.end_row();
                     if form.schedule_mode != ScheduleMode::Every {
                         if let Ok(s) = flow_core::schedule::Schedule::parse(&form.schedule_string()) {
+                            ui.label("");
                             if let Some(next) = s.next_after(chrono::Local::now()) {
                                 ui.weak(format!("Next: {}", widgets::when(next)));
                             }
@@ -290,8 +291,10 @@ impl FlowApp {
             });
             if form.trigger != TriggerKind::Manual {
                 ui.add_space(4.0);
-                field_label(ui, "Precheck", Some("Shell command run before each run; a non-zero exit skips the run"));
-                ui.add(TextEdit::singleline(&mut form.precheck).hint_text("optional, e.g. gh auth status").desired_width(f32::INFINITY));
+                ui.horizontal(|ui| {
+                    field_label(ui, "Precheck", Some("Shell command run before each run; a non-zero exit skips the run"));
+                    ui.add(TextEdit::singleline(&mut form.precheck).hint_text("optional, e.g. gh auth status").desired_width(f32::INFINITY));
+                });
             }
         });
 
@@ -332,7 +335,7 @@ impl FlowApp {
         // Claude.
         section(ui, "Claude");
         card(ui, |ui| {
-            ui.vertical(|ui| {
+            Grid::new("claude").num_columns(2).spacing([18.0, 10.0]).show(ui, |ui| {
                 field_label(ui, "Connectors", Some("Their skills and MCP servers are available to Claude during the run; mention a skill in the prompt to use it"));
                 ui.horizontal_wrapped(|ui| {
                     let usable: Vec<_> = registry.connectors.iter().filter(|c| !c.manifest.provides.skills.is_empty() || c.manifest.provides.mcp).collect();
@@ -399,7 +402,7 @@ impl FlowApp {
         // After.
         section(ui, "After the run");
         card(ui, |ui| {
-            ui.vertical(|ui| {
+            Grid::new("after").num_columns(2).spacing([18.0, 10.0]).show(ui, |ui| {
                 field_label(ui, "Pull request", Some("Claude writes the title and description with the flow-pr skill; Flow pushes the branch and opens the PR with your `gh` login"));
                 ui.vertical(|ui| {
                     ui.checkbox(&mut form.pull_request, "Create a pull request (flow-pr skill)");

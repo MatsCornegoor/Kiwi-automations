@@ -2,7 +2,7 @@
 
 use crate::app::FlowApp;
 use crate::widgets::{self, card, field_label, ERR, OK};
-use eframe::egui::{self, RichText, TextEdit, Ui};
+use eframe::egui::{self, Grid, RichText, TextEdit, Ui};
 use flow_core::config::ProjectConfig;
 use flow_core::config_edit;
 
@@ -118,7 +118,7 @@ impl FlowApp {
         ui.label(RichText::new(form.original.clone().unwrap_or("New project".into())).size(24.0).family(widgets::semibold()));
         ui.add_space(6.0);
         card(ui, |ui| {
-            ui.vertical(|ui| {
+            Grid::new("project").num_columns(2).spacing([18.0, 10.0]).show(ui, |ui| {
                 field_label(ui, "Name", None);
                 ui.add_enabled(form.original.is_none(), TextEdit::singleline(&mut form.name).hint_text("webshop").desired_width(260.0));
                 ui.end_row();

@@ -2,7 +2,7 @@
 
 use crate::app::FlowApp;
 use crate::widgets::{self, card, field_label, section, ERR};
-use eframe::egui::{self, RichText, TextEdit, Ui};
+use eframe::egui::{self, Grid, RichText, TextEdit, Ui};
 use flow_core::{builtin, config_edit, secret, FlowConfig};
 use flow_engine::login;
 use std::path::Path;
@@ -50,7 +50,7 @@ impl FlowApp {
 
         section(ui, "Engine");
         card(ui, |ui| {
-            ui.vertical(|ui| {
+            Grid::new("engine").num_columns(2).spacing([18.0, 10.0]).show(ui, |ui| {
                 field_label(ui, "Scheduling", Some("Paused: schedules and polls don't fire; Run now still works"));
                 let mut running = !self.snapshot.as_ref().is_some_and(|s| s.paused);
                 ui.horizontal(|ui| {
@@ -90,7 +90,7 @@ impl FlowApp {
 
         section(ui, "Claude");
         card(ui, |ui| {
-            ui.vertical(|ui| {
+            Grid::new("claude_settings").num_columns(2).spacing([18.0, 10.0]).show(ui, |ui| {
                 field_label(ui, "Login token", Some("Optional long-lived token from `claude setup-token`. Without it, runs use your normal Claude Code login."));
                 ui.vertical(|ui| {
                     let s = &mut self.settings;
