@@ -17,8 +17,8 @@ pub fn app_icon(size: u32) -> Vec<u8> {
             }
             // Vertical gradient.
             let t = ((fy - margin) / inner).clamp(0.0, 1.0);
-            let top = [112.0, 108.0, 240.0];
-            let bottom = [72.0, 62.0, 196.0];
+            let top = [63.0, 63.0, 70.0]; // zinc-700
+            let bottom = [9.0, 9.0, 11.0]; // zinc-950
             let mut c = [0.0f32; 3];
             for i in 0..3 {
                 c[i] = top[i] + (bottom[i] - top[i]) * t;

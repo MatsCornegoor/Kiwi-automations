@@ -163,11 +163,11 @@ impl FlowApp {
         };
 
         let mut action: Option<&str> = None;
-        if ui.link("‹ Runs").clicked() {
+        if widgets::back_link(ui, "Runs").clicked() {
             action = Some("back");
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new(&run.id).size(21.0).strong().monospace());
+            ui.label(RichText::new(&run.id).size(22.0).family(widgets::semibold()));
             widgets::status_pill(ui, run.status);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if run.project != "-" && widgets::primary_button(ui, "Rerun").clicked() {
@@ -262,12 +262,9 @@ impl FlowApp {
         }
         ui.add_space(10.0);
         let view = self.run_view.as_mut().unwrap();
-        ui.horizontal(|ui| {
-            for (i, (label, _)) in tabs.iter().enumerate() {
-                ui.selectable_value(&mut view.tab, i, *label);
-            }
-        });
-        ui.separator();
+        let opts: Vec<(usize, &str)> = tabs.iter().enumerate().map(|(i, (l, _))| (i, *l)).collect();
+        widgets::segmented(ui, &mut view.tab, &opts);
+        ui.add_space(6.0);
         match tabs.get(view.tab) {
             Some((_, Some(p))) => {
                 let text = std::fs::read_to_string(p).unwrap_or_else(|_| "(empty)".into());
@@ -350,13 +347,21 @@ fn render_event(ui: &mut Ui, ev: &Event) {
             .monospace()
             .size(12.5)
             .color(if *error { ERR } else { ui.visuals().text_color() });
-            egui::CollapsingHeader::new(header).id_salt(id).show(ui, |ui| {
-                ui.label(RichText::new(input).monospace().size(12.0).weak());
-                if let Some(r) = result {
-                    ui.separator();
-                    ui.add(egui::Label::new(RichText::new(r).monospace().size(12.0)).wrap());
-                }
-            });
+            let p = widgets::pal(ui);
+            egui::Frame::new()
+                .stroke(egui::Stroke::new(1.0, if *error { ERR.gamma_multiply(0.6) } else { p.border }))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin { left: 12, right: 12, top: 4, bottom: 4 })
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    egui::CollapsingHeader::new(header).id_salt(id).show(ui, |ui| {
+                        ui.label(RichText::new(input).monospace().size(12.0).color(p.muted_fg));
+                        if let Some(r) = result {
+                            ui.separator();
+                            ui.add(egui::Label::new(RichText::new(r).monospace().size(12.0)).wrap());
+                        }
+                    });
+                });
         }
         Event::Result { ok, summary, text } => {
             card(ui, |ui| {

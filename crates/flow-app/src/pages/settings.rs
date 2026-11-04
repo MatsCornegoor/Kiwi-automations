@@ -190,6 +190,10 @@ impl FlowApp {
                 if ui.button("Open config folder").clicked() {
                     let _ = crate::pages::open_path(&env.paths.config_dir);
                 }
+                if ui.button("Open skills folder").on_hover_text("Your own skills, and overrides of Flow's bundled ones (e.g. a customised flow-pr)").clicked() {
+                    let _ = std::fs::create_dir_all(env.paths.skills_dir());
+                    let _ = crate::pages::open_path(&env.paths.skills_dir());
+                }
                 if ui.button("Open data folder").clicked() {
                     let _ = crate::pages::open_path(&env.paths.root);
                 }

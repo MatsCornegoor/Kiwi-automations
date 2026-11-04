@@ -164,33 +164,3 @@ mod tests {
 
 /// A ready-to-paste Claude Code prompt for building a new connector.
 pub const CONNECTOR_PROMPT: &str = include_str!("../../../docs/connector-prompt.md");
-
-/// The connector prompt with the "What I want" section filled in. Empty
-/// values keep the placeholder so Claude asks about them.
-pub fn connector_prompt(service: &str, items: &str, actions: &str, language: &str) -> String {
-    let mut out = String::new();
-    for line in CONNECTOR_PROMPT.lines() {
-        let filled = [("- **Service:**", service), ("- **Items to fetch:**", items), ("- **Actions after a run:**", actions), ("- **Language:**", language)]
-            .iter()
-            .find(|(prefix, v)| line.starts_with(prefix) && !v.trim().is_empty())
-            .map(|(prefix, v)| format!("{prefix} {}", v.trim()));
-        out.push_str(&filled.unwrap_or_else(|| line.to_string()));
-        out.push('\n');
-    }
-    out
-}
-
-#[cfg(test)]
-mod prompt_tests {
-    use super::*;
-
-    #[test]
-    fn fills_the_what_i_want_section() {
-        let p = connector_prompt("Linear", "issues in team ENG labelled claude", "", "Python");
-        assert!(p.contains("- **Service:** Linear\n"));
-        assert!(p.contains("- **Items to fetch:** issues in team ENG labelled claude\n"));
-        assert!(p.contains("- **Actions after a run:** <ACTIONS"), "empty keeps the placeholder");
-        assert!(p.contains("- **Language:** Python\n"));
-        assert!(p.contains("## The protocol"));
-    }
-}

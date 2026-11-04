@@ -176,14 +176,8 @@ fn pull_request_via_flow_pr_skill() {
     let env = Env::load(env.paths.config_dir.clone()).unwrap();
     let a = Automation::load(&env.paths.automations_dir().join("demo.md")).unwrap();
 
-    // Without the skill installed the run fails before doing anything.
+    // The bundled flow-pr skill loads automatically, no install step.
     let reqs = collect(&env, &env.db().unwrap(), &a, &CollectOpts::default()).unwrap();
-    let run = flow_runner::execute(&env, &reqs[0], flow_runner::prepare(&env, &reqs[0]).unwrap()).unwrap();
-    assert_eq!(run.status, RunStatus::Failed);
-    assert!(run.reason.unwrap().contains("flow-pr"), "clear install hint");
-    assert!(run.worktree.is_none());
-
-    flow_core::skills::install(flow_core::skills::bundled("flow-pr").unwrap(), &env.paths.skills_dir()).unwrap();
     let run = flow_runner::execute(&env, &reqs[0], flow_runner::prepare(&env, &reqs[0]).unwrap()).unwrap();
     assert_eq!(run.status, RunStatus::Succeeded, "{:?}", run.reason);
     assert_eq!(run.pr_url.as_deref(), Some("https://github.com/me/demo/pull/7"));

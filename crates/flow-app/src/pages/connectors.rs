@@ -21,19 +21,9 @@ pub struct ConnectorsState {
     pub test_query: String,
     pub test_result: Option<(String, Result<Vec<flow_connector_sdk::Item>, String>)>,
     pub error: Option<String>,
-    /// The "Build a connector" popup, when open.
-    pub builder: Option<BuilderForm>,
+    /// The "Build a connector" popup is open.
+    pub builder: bool,
 }
-
-#[derive(Default)]
-pub struct BuilderForm {
-    pub service: String,
-    pub items: String,
-    pub actions: String,
-    pub language: String,
-}
-
-const LANGUAGES: [(&str, &str); 5] = [("", "Let Claude choose"), ("shell", "Shell"), ("Python", "Python"), ("Node", "Node"), ("Rust", "Rust (flow-connector-sdk)")];
 
 impl ConnectorsState {
     pub fn select(&mut self, id: &str) {
@@ -74,12 +64,12 @@ impl FlowApp {
                     }
                 }
                 if widgets::primary_button(ui, "Build a connector").clicked() {
-                    self.connectors.builder = Some(BuilderForm::default());
+                    self.connectors.builder = true;
                 }
             });
         });
 
-        self.builder_modal(&ui.ctx().clone(), &env.paths.connectors_dir());
+        self.builder_modal(&ui.ctx().clone());
         let connectors = env.registry.connectors.clone();
         if self.connectors.selected.is_none() {
             if let Some(c) = connectors.first() {
@@ -103,11 +93,7 @@ impl FlowApp {
                 for c in &connectors {
                     let selected = self.connectors.selected.as_deref() == Some(c.id());
                     let ok = matches!(self.connectors.ping.get(c.id()), Some(Ok(_)));
-                    let r = ui
-                        .with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                            ui.add(egui::Button::selectable(selected, RichText::new(format!("    {}", c.id())).size(14.5)).min_size(egui::vec2(0.0, 32.0)))
-                        })
-                        .inner;
+                    let r = widgets::nav_item(ui, &format!("    {}", c.id()), "", selected);
                     let dot = egui::pos2(r.rect.left() + 13.0, r.rect.center().y);
                     ui.painter().circle_filled(dot, 4.0, if ok { OK } else { egui::Color32::GRAY });
                     if r.clicked() {
@@ -129,74 +115,27 @@ impl FlowApp {
         });
     }
 
-    fn builder_modal(&mut self, ctx: &egui::Context, connectors_dir: &Path) {
-        let Some(mut b) = self.connectors.builder.take() else { return };
+    fn builder_modal(&mut self, ctx: &egui::Context) {
+        if !self.connectors.builder {
+            return;
+        }
         let mut close = false;
         let mut copied = false;
-        let mut add_folder = false;
         let resp = egui::Modal::new(egui::Id::unique("build-connector")).show(ctx, |ui| {
-            ui.set_width(620.0);
-            ui.label(RichText::new("Build a connector").size(20.0).strong());
-            ui.add_space(4.0);
-            ui.label(
-                "Flow comes with a special Claude base prompt for building connectors. It teaches Claude Code \
-                 how connectors talk to Flow, how to write the connector.toml manifest (including the settings form \
-                 you see on this page), how to handle errors, and how to test the result. You only describe what you need.",
-            );
-            ui.add_space(8.0);
-            card(ui, |ui| {
-                Grid::new("builder").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
-                    field_label(ui, "Service", None);
-                    ui.add(TextEdit::singleline(&mut b.service).hint_text("Linear, Jira, Notion, a REST API, a folder…").desired_width(420.0));
-                    ui.end_row();
-                    field_label(ui, "Items to fetch", Some("What should start a run"));
-                    ui.add(TextEdit::singleline(&mut b.items).hint_text("issues in team ENG with label claude").desired_width(420.0));
-                    ui.end_row();
-                    field_label(ui, "Actions", Some("Optional: what Flow can do after a run"));
-                    ui.add(TextEdit::singleline(&mut b.actions).hint_text("comment on the issue, move it to In Review").desired_width(420.0));
-                    ui.end_row();
-                    field_label(ui, "Language", None);
-                    let label = LANGUAGES.iter().find(|(v, _)| *v == b.language).map(|(_, l)| *l).unwrap_or("Let Claude choose");
-                    ComboBox::from_id_salt("builder_lang").selected_text(label).show_ui(ui, |ui| {
-                        for (v, l) in LANGUAGES {
-                            ui.selectable_value(&mut b.language, v.to_string(), l);
-                        }
-                    });
-                    ui.end_row();
-                });
-            });
-            ui.add_space(8.0);
-            ui.label(RichText::new("Then").strong());
-            for (i, step) in [
-                "Copy the prompt and paste it into Claude Code, started in an empty folder.",
-                "Claude builds and tests the connector in that folder.",
-                "Come back here and choose Add from folder… to install it, then fill in its settings.",
-            ]
-            .iter()
-            .enumerate()
-            {
-                ui.label(format!("{}. {step}", i + 1));
-            }
-            let prompt = builtin::connector_prompt(&b.service, &b.items, &b.actions, &b.language);
+            ui.set_width(460.0);
+            ui.label(RichText::new("Build a connector").size(20.0).family(widgets::medium()));
             ui.add_space(6.0);
-            egui::CollapsingHeader::new("Preview the prompt").id_salt("builder_preview").show(ui, |ui| {
-                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(&prompt).monospace().size(11.5)).wrap());
-                });
-            });
-            ui.add_space(10.0);
+            ui.label(
+                "Flow has a special Claude base prompt for building connectors. It explains how connectors work, \
+                 so Claude Code can build and test one for you.",
+            );
+            ui.add_space(4.0);
+            ui.weak("Paste it into Claude Code, describe the service you want to connect, then add the result here with Add from folder…");
+            ui.add_space(12.0);
             ui.horizontal(|ui| {
                 if widgets::primary_button(ui, "Copy prompt").clicked() {
-                    ui.ctx().copy_text(prompt.clone());
+                    ui.ctx().copy_text(builtin::CONNECTOR_PROMPT.to_string());
                     copied = true;
-                }
-                if ui.button("Save as file…").clicked() {
-                    if let Some(p) = rfd::FileDialog::new().set_file_name("connector-prompt.md").save_file() {
-                        let _ = std::fs::write(p, &prompt);
-                    }
-                }
-                if ui.button("Add from folder…").clicked() {
-                    add_folder = true;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Close").clicked() {
@@ -207,15 +146,10 @@ impl FlowApp {
         });
         if copied {
             self.toast("Prompt copied — paste it into Claude Code", false);
-        }
-        if add_folder {
             close = true;
-            if let Some(src) = rfd::FileDialog::new().set_title("Choose the connector folder Claude built").pick_folder() {
-                self.add_connector(&src, connectors_dir);
-            }
         }
-        if !close && !resp.should_close() {
-            self.connectors.builder = Some(b);
+        if close || resp.should_close() {
+            self.connectors.builder = false;
         }
     }
 
@@ -272,7 +206,7 @@ impl FlowApp {
 
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&id).size(19.0).strong());
+                ui.label(RichText::new(&id).size(19.0).family(widgets::medium()));
                 ui.weak(format!("v{}", m.version));
                 match self.connectors.ping.get(&id) {
                     Some(Ok(_)) => {
@@ -298,7 +232,11 @@ impl FlowApp {
                     ui.end_row();
                 }
                 ui.label(RichText::new("Folder").weak());
-                if ui.link(c.dir.display().to_string()).clicked() {
+                if ui
+                    .add(egui::Label::new(RichText::new(c.dir.display().to_string()).color(widgets::pal(ui).muted_fg)).truncate().sense(egui::Sense::click()))
+                    .on_hover_text("Open in Finder")
+                    .clicked()
+                {
                     let _ = crate::pages::open_path(&c.dir);
                 }
                 ui.end_row();

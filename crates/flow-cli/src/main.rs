@@ -72,9 +72,6 @@ enum Cmd {
     /// Manage connectors (data sources and actions).
     #[command(subcommand, alias = "p")]
     Connector(connectors::Cmd),
-    /// Manage Flow's bundled Claude skills (e.g. flow-pr).
-    #[command(subcommand)]
-    Skill(SkillCmd),
     /// Run real Claude sessions that try to escape the isolation and check they fail.
     Selftest {
         /// Model for the probe sessions.
@@ -134,54 +131,6 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Rerun { run, here } => runs::rerun(&config_dir, &run, here),
         Cmd::Open { run, orca } => runs::open(&config_dir, &run, orca),
         Cmd::Connector(c) => connectors::run(&config_dir, c),
-        Cmd::Skill(c) => skill(&config_dir, c),
         Cmd::Selftest { model, strict, keep } => selftest::run(&config_dir, &model, strict, keep),
     }
-}
-
-#[derive(Subcommand)]
-enum SkillCmd {
-    /// Bundled and installed skills.
-    List,
-    /// Install (or reset) a bundled skill.
-    Install {
-        name: String,
-        /// Also copy it to ~/.claude/skills for your own Claude Code sessions.
-        #[arg(long)]
-        claude: bool,
-    },
-    Remove { name: String },
-}
-
-fn skill(config_dir: &std::path::Path, cmd: SkillCmd) -> Result<()> {
-    use flow_core::skills::{self, Status};
-    let env = flow_runner::Env::load(config_dir.to_path_buf())?;
-    let dir = env.paths.skills_dir();
-    match cmd {
-        SkillCmd::List => {
-            for s in skills::BUNDLED {
-                let st = match skills::status(s, &dir) {
-                    Status::Installed => "installed",
-                    Status::Modified => "installed (modified)",
-                    Status::NotInstalled => "not installed",
-                };
-                println!("{:<14} {:<22} {}", s.name, st, s.description);
-            }
-            for i in skills::list(&dir).into_iter().filter(|i| skills::bundled(&i.name).is_none()) {
-                println!("{:<14} {:<22} {}", i.name, "yours", i.description.unwrap_or_default());
-            }
-        }
-        SkillCmd::Install { name, claude } => {
-            let s = skills::bundled(&name).ok_or_else(|| anyhow::anyhow!("no bundled skill `{name}` (see `flow skill list`)"))?;
-            println!("installed {}", skills::install(s, &dir)?.display());
-            if claude {
-                println!("installed {}", skills::install(s, &skills::claude_skills_dir())?.display());
-            }
-        }
-        SkillCmd::Remove { name } => {
-            skills::remove(&name, &dir)?;
-            println!("removed {name}");
-        }
-    }
-    Ok(())
 }

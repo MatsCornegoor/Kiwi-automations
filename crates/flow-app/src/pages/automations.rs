@@ -52,7 +52,7 @@ impl FlowApp {
                     }
                     ui.add_space(6.0);
                     ui.vertical(|ui| {
-                        let title = ui.add(egui::Label::new(RichText::new(&a.name).strong().size(15.0)).sense(egui::Sense::click()));
+                        let title = ui.add(egui::Label::new(RichText::new(&a.name).family(widgets::medium()).size(15.0)).sense(egui::Sense::click()));
                         if title.clicked() {
                             open = Some(a.name.clone());
                         }
@@ -134,18 +134,16 @@ impl FlowApp {
         let env = self.env.clone();
         let registry = env.as_ref().map(|e| e.registry.clone()).unwrap_or_default();
         let project_names: Vec<String> = env.as_ref().map(|e| e.cfg.projects.keys().cloned().collect()).unwrap_or_default();
-        let pr_skill_status = env.as_ref().map(|e| flow_core::skills::status(flow_core::skills::bundled("flow-pr").unwrap(), &e.paths.skills_dir()));
-        let mut install_pr_skill = false;
 
         // Header.
         let mut action: Option<&str> = None;
         ui.horizontal(|ui| {
-            if ui.link("‹ Automations").clicked() {
+            if widgets::back_link(ui, "Automations").clicked() {
                 action = Some("back");
             }
         });
         ui.horizontal(|ui| {
-            ui.label(RichText::new(if form.is_new { "New automation".to_string() } else { form.name.clone() }).size(22.0).strong());
+            ui.label(RichText::new(if form.is_new { "New automation".to_string() } else { form.name.clone() }).size(24.0).family(widgets::semibold()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !form.is_new {
                     if widgets::danger_button(ui, "Delete").clicked() {
@@ -187,11 +185,11 @@ impl FlowApp {
         // When.
         section(ui, "When");
         card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut form.trigger, TriggerKind::Manual, "Manually");
-                ui.selectable_value(&mut form.trigger, TriggerKind::Schedule, "On a schedule");
-                ui.selectable_value(&mut form.trigger, TriggerKind::Source, "When a connector has new items");
-            });
+            widgets::segmented(
+                ui,
+                &mut form.trigger,
+                &[(TriggerKind::Manual, "Manually"), (TriggerKind::Schedule, "On a schedule"), (TriggerKind::Source, "When a connector has new items")],
+            );
             ui.add_space(6.0);
             Grid::new("when").num_columns(2).spacing([18.0, 10.0]).show(ui, |ui| match form.trigger {
                 TriggerKind::Manual => {
@@ -302,11 +300,11 @@ impl FlowApp {
         // Where.
         section(ui, "Where");
         card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut form.projects_mode, ProjectsMode::All, "All projects");
-                ui.selectable_value(&mut form.projects_mode, ProjectsMode::Selected, "Selected projects");
-                ui.selectable_value(&mut form.projects_mode, ProjectsMode::Route, "Match the item");
-            });
+            widgets::segmented(
+                ui,
+                &mut form.projects_mode,
+                &[(ProjectsMode::All, "All projects"), (ProjectsMode::Selected, "Selected projects"), (ProjectsMode::Route, "Match the item")],
+            );
             ui.add_space(4.0);
             match form.projects_mode {
                 ProjectsMode::All => {
@@ -378,9 +376,8 @@ impl FlowApp {
                 ui.end_row();
                 field_label(ui, "Model", None);
                 ui.horizontal(|ui| {
-                    for (v, label) in MODELS {
-                        ui.selectable_value(&mut form.model, v.to_string(), label);
-                    }
+                    let opts: Vec<(String, &str)> = MODELS.iter().map(|(v, l)| (v.to_string(), *l)).collect();
+                    widgets::segmented(ui, &mut form.model, &opts);
                     ui.add(TextEdit::singleline(&mut form.model).hint_text("model id").desired_width(160.0));
                 });
                 ui.end_row();
@@ -394,16 +391,10 @@ impl FlowApp {
                 ui.add(TextEdit::singleline(&mut form.timeout).hint_text("60m (default)").desired_width(120.0));
                 ui.end_row();
                 field_label(ui, "Isolation", Some("Strict runs the whole Claude process under a Seatbelt profile with a network proxy"));
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut form.isolation, IsolationMode::Standard, "Standard");
-                    ui.selectable_value(&mut form.isolation, IsolationMode::Strict, "Strict");
-                });
+                widgets::segmented(ui, &mut form.isolation, &[(IsolationMode::Standard, "Standard"), (IsolationMode::Strict, "Strict")]);
                 ui.end_row();
                 field_label(ui, "Session", Some("Continue: resume the previous session in the same worktree"));
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut form.session, SessionMode::Fresh, "Fresh each run");
-                    ui.selectable_value(&mut form.session, SessionMode::Reuse, "Continue previous");
-                });
+                widgets::segmented(ui, &mut form.session, &[(SessionMode::Fresh, "Fresh each run"), (SessionMode::Reuse, "Continue previous")]);
                 ui.end_row();
             });
             egui::CollapsingHeader::new("Permissions & network").id_salt("adv").show(ui, |ui| {
@@ -411,11 +402,11 @@ impl FlowApp {
                 ui.add_enabled_ui(form.custom_tools, |ui| {
                     widgets::lines_edit(ui, &mut form.allowed_tools, "Read\nEdit\nBash(pnpm test:*)", 6);
                 });
-                ui.label(RichText::new("Denied tools").strong());
+                ui.label(RichText::new("Denied tools").family(widgets::medium()));
                 widgets::lines_edit(ui, &mut form.denied_tools, "Bash(rm:*)", 2);
-                ui.label(RichText::new("Extra network domains").strong());
+                ui.label(RichText::new("Extra network domains").family(widgets::medium()));
                 widgets::lines_edit(ui, &mut form.allowed_domains, "registry.npmjs.org", 2);
-                ui.label(RichText::new("Extra system prompt").strong());
+                ui.label(RichText::new("Extra system prompt").family(widgets::medium()));
                 ui.add(TextEdit::multiline(&mut form.system_prompt).desired_rows(2).desired_width(f32::INFINITY));
             });
         });
@@ -432,25 +423,11 @@ impl FlowApp {
                             ui.add_space(24.0);
                             ui.checkbox(&mut form.pr_draft, "Open as draft");
                         });
-                        let installed = pr_skill_status == Some(flow_core::skills::Status::Installed) || pr_skill_status == Some(flow_core::skills::Status::Modified);
-                        if !installed {
-                            ui.horizontal(|ui| {
-                                ui.add_space(24.0);
-                                ui.colored_label(widgets::WARN, "The flow-pr skill isn't installed.");
-                                if ui.small_button("Install").clicked() {
-                                    install_pr_skill = true;
-                                }
-                            });
-                        }
                     }
                 });
                 ui.end_row();
                 field_label(ui, "Worktree", None);
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut form.cleanup, Cleanup::KeepIfChanged, "Keep if changed");
-                    ui.selectable_value(&mut form.cleanup, Cleanup::Keep, "Always keep");
-                    ui.selectable_value(&mut form.cleanup, Cleanup::Delete, "Delete");
-                });
+                widgets::segmented(ui, &mut form.cleanup, &[(Cleanup::KeepIfChanged, "Keep if changed"), (Cleanup::Keep, "Always keep"), (Cleanup::Delete, "Delete")]);
                 ui.end_row();
             });
             let actions: Vec<String> = registry
@@ -460,7 +437,7 @@ impl FlowApp {
                 .collect();
             for (label, rows, salt) in [("On success", &mut form.on_success, "succ"), ("On failure", &mut form.on_failure, "fail")] {
                 ui.add_space(6.0);
-                ui.label(RichText::new(label).strong());
+                ui.label(RichText::new(label).family(widgets::medium()));
                 let mut remove = None;
                 for (i, row) in rows.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
@@ -517,14 +494,6 @@ impl FlowApp {
             }
         }
 
-        if install_pr_skill {
-            if let Some(e) = &env {
-                match flow_core::skills::install(flow_core::skills::bundled("flow-pr").unwrap(), &e.paths.skills_dir()) {
-                    Ok(_) => self.toast("Installed the flow-pr skill", false),
-                    Err(err) => self.toast(format!("{err:#}"), true),
-                }
-            }
-        }
         match action {
             Some("back") => {
                 self.page = Page::Automations;

@@ -228,19 +228,14 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
     std::fs::create_dir_all(&run_dir)?;
     restrict_dir(&run_dir);
 
-    // 0. required skills (fail before spending anything)
+    // 0. Flow skills this run needs (bundled ones load automatically).
     let pr = a.meta.pull_request.clone();
     let mut flow_skills: Vec<String> = vec![];
     if pr.is_some() {
-        if !paths.skills_dir().join(flow_core::automation::PR_SKILL).join("SKILL.md").exists() {
-            bail!("the `flow-pr` skill is not installed — install it in Flow → Skills (or `flow skill install flow-pr`)");
-        }
         flow_skills.push(flow_core::automation::PR_SKILL.to_string());
     }
     if let Some(s) = a.meta.skill.as_deref().filter(|s| !s.contains(':')) {
-        if paths.skills_dir().join(s).join("SKILL.md").exists() {
-            flow_skills.push(s.to_string());
-        }
+        flow_skills.push(s.to_string());
     }
 
     // 1. precheck
@@ -362,8 +357,9 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
         }
     }
     for skill in &flow_skills {
-        copy_dir(&paths.skills_dir().join(skill), &worktree.join(".claude/skills").join(skill))?;
-        excludes.push(format!("/.claude/skills/{skill}/"));
+        if flow_core::skills::materialize(skill, &paths.skills_dir(), &worktree.join(".claude/skills").join(skill))? {
+            excludes.push(format!("/.claude/skills/{skill}/"));
+        }
     }
     if pr.is_some() {
         excludes.push("/.flow/".into());

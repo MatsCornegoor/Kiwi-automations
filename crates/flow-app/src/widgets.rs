@@ -1,32 +1,177 @@
-//! Theme and small shared widgets.
+//! shadcn/ui-style theme (zinc palette, light + dark, Geist) and widgets.
 
-use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui};
+use eframe::egui::{self, Color32, CornerRadius, FontFamily, Frame, Margin, RichText, Shadow, Stroke, Ui};
 use flow_core::db::RunStatus;
 
-pub const ACCENT: Color32 = Color32::from_rgb(91, 91, 214);
-pub const OK: Color32 = Color32::from_rgb(38, 166, 104);
-pub const ERR: Color32 = Color32::from_rgb(220, 72, 66);
-pub const WARN: Color32 = Color32::from_rgb(214, 154, 30);
-pub const RUN: Color32 = Color32::from_rgb(70, 130, 240);
+pub const OK: Color32 = Color32::from_rgb(22, 163, 74);
+pub const ERR: Color32 = Color32::from_rgb(220, 38, 38);
+pub const WARN: Color32 = Color32::from_rgb(217, 119, 6);
+pub const RUN: Color32 = Color32::from_rgb(59, 130, 246);
+
+/// Design tokens (shadcn "zinc").
+#[derive(Clone, Copy)]
+pub struct Pal {
+    pub bg: Color32,
+    pub fg: Color32,
+    pub card: Color32,
+    pub muted: Color32,
+    pub muted_fg: Color32,
+    pub border: Color32,
+    pub primary: Color32,
+    pub primary_fg: Color32,
+    pub accent: Color32,
+    pub destructive: Color32,
+    pub sidebar: Color32,
+    pub ring: Color32,
+}
+
+const fn hex(rgb: u32) -> Color32 {
+    Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
+
+pub const LIGHT: Pal = Pal {
+    bg: hex(0xffffff),
+    fg: hex(0x09090b),
+    card: hex(0xffffff),
+    muted: hex(0xf4f4f5),
+    muted_fg: hex(0x71717a),
+    border: hex(0xe4e4e7),
+    primary: hex(0x18181b),
+    primary_fg: hex(0xfafafa),
+    accent: hex(0xf4f4f5),
+    destructive: hex(0xdc2626),
+    sidebar: hex(0xfafafa),
+    ring: hex(0xa1a1aa),
+};
+
+pub const DARK: Pal = Pal {
+    bg: hex(0x09090b),
+    fg: hex(0xfafafa),
+    card: hex(0x0c0c0e),
+    muted: hex(0x27272a),
+    muted_fg: hex(0xa1a1aa),
+    border: hex(0x27272a),
+    primary: hex(0xfafafa),
+    primary_fg: hex(0x18181b),
+    accent: hex(0x27272a),
+    destructive: hex(0xdc2626),
+    sidebar: hex(0x0f0f11),
+    ring: hex(0x52525b),
+};
+
+pub fn pal(ui: &Ui) -> Pal {
+    if ui.visuals().dark_mode {
+        DARK
+    } else {
+        LIGHT
+    }
+}
+
+pub fn medium() -> FontFamily {
+    FontFamily::Name("medium".into())
+}
+
+pub fn semibold() -> FontFamily {
+    FontFamily::Name("semibold".into())
+}
+
+fn fonts() -> egui::FontDefinitions {
+    let mut defs = egui::FontDefinitions::default();
+    let add = |defs: &mut egui::FontDefinitions, name: &str, bytes: &'static [u8]| {
+        defs.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_static(bytes)));
+    };
+    add(&mut defs, "geist", include_bytes!("../assets/fonts/Geist-Regular.ttf"));
+    add(&mut defs, "geist-medium", include_bytes!("../assets/fonts/Geist-Medium.ttf"));
+    add(&mut defs, "geist-semibold", include_bytes!("../assets/fonts/Geist-SemiBold.ttf"));
+    add(&mut defs, "geist-mono", include_bytes!("../assets/fonts/GeistMono-Regular.ttf"));
+    // Keep egui's fonts as fallbacks for symbols Geist doesn't have.
+    let fallback = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    defs.families.entry(FontFamily::Proportional).or_default().insert(0, "geist".into());
+    defs.families.entry(FontFamily::Monospace).or_default().insert(0, "geist-mono".into());
+    for (fam, font) in [("medium", "geist-medium"), ("semibold", "geist-semibold")] {
+        let mut list = vec![font.to_string()];
+        list.extend(fallback.iter().cloned());
+        defs.families.insert(FontFamily::Name(fam.into()), list);
+    }
+    defs
+}
+
+fn visuals(p: Pal, dark: bool) -> egui::Visuals {
+    let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    let r = CornerRadius::same(6);
+    v.override_text_color = None;
+    v.panel_fill = p.bg;
+    v.window_fill = p.card;
+    v.window_stroke = Stroke::new(1.0, p.border);
+    v.window_corner_radius = CornerRadius::same(10);
+    v.menu_corner_radius = CornerRadius::same(8);
+    v.extreme_bg_color = p.bg;
+    v.text_edit_bg_color = Some(p.bg);
+    v.faint_bg_color = p.muted.gamma_multiply(if dark { 0.45 } else { 0.6 });
+    v.code_bg_color = p.muted;
+    v.hyperlink_color = p.fg;
+    v.weak_text_color = Some(p.muted_fg);
+    v.error_fg_color = p.destructive;
+    v.warn_fg_color = WARN;
+    v.window_shadow = Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(if dark { 90 } else { 22 }) };
+    v.popup_shadow = Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(if dark { 80 } else { 18 }) };
+    v.selection.bg_fill = if dark { Color32::from_rgb(39, 52, 82) } else { Color32::from_rgb(219, 234, 254) };
+    v.selection.stroke = Stroke::new(1.0, p.ring);
+    v.striped = false;
+
+    let w = &mut v.widgets;
+    w.noninteractive.bg_fill = p.bg;
+    w.noninteractive.weak_bg_fill = p.bg;
+    w.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
+    w.noninteractive.fg_stroke = Stroke::new(1.0, p.fg);
+    w.noninteractive.corner_radius = r;
+
+    // Default buttons are shadcn "outline" buttons.
+    w.inactive.bg_fill = p.muted;
+    w.inactive.weak_bg_fill = p.bg;
+    w.inactive.bg_stroke = Stroke::new(1.0, p.border);
+    w.inactive.fg_stroke = Stroke::new(1.0, p.fg);
+    w.inactive.corner_radius = r;
+    w.inactive.expansion = 0.0;
+
+    w.hovered.bg_fill = p.accent;
+    w.hovered.weak_bg_fill = p.accent;
+    w.hovered.bg_stroke = Stroke::new(1.0, p.border);
+    w.hovered.fg_stroke = Stroke::new(1.0, p.fg);
+    w.hovered.corner_radius = r;
+    w.hovered.expansion = 0.0;
+
+    w.active.bg_fill = p.accent;
+    w.active.weak_bg_fill = p.accent;
+    w.active.bg_stroke = Stroke::new(1.0, p.ring);
+    w.active.fg_stroke = Stroke::new(1.0, p.fg);
+    w.active.corner_radius = r;
+    w.active.expansion = 0.0;
+
+    w.open = w.hovered;
+    v
+}
 
 pub fn apply_theme(ctx: &egui::Context) {
-    ctx.all_styles_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(8.0, 7.0);
-        style.spacing.button_padding = egui::vec2(10.0, 5.0);
-        style.spacing.interact_size.y = 26.0;
-        style.visuals.selection.bg_fill = ACCENT;
-        style.visuals.hyperlink_color = ACCENT;
-        let r = CornerRadius::same(7);
-        style.visuals.widgets.noninteractive.corner_radius = r;
-        style.visuals.widgets.inactive.corner_radius = r;
-        style.visuals.widgets.hovered.corner_radius = r;
-        style.visuals.widgets.active.corner_radius = r;
-        style.visuals.widgets.open.corner_radius = r;
-        style.visuals.window_corner_radius = CornerRadius::same(10);
-        for (_, font) in style.text_styles.iter_mut() {
-            font.size *= 1.06;
-        }
-    });
+    ctx.set_fonts(fonts());
+    for (theme, p, dark) in [(egui::Theme::Light, LIGHT, false), (egui::Theme::Dark, DARK, true)] {
+        ctx.style_mut_of(theme, |style| {
+            style.visuals = visuals(p, dark);
+            style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+            style.spacing.button_padding = egui::vec2(12.0, 6.0);
+            style.spacing.interact_size.y = 32.0;
+            style.spacing.menu_margin = Margin::same(6);
+            use egui::{FontId, TextStyle};
+            style.text_styles = [
+                (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
+                (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
+                (TextStyle::Button, FontId::new(14.0, medium())),
+                (TextStyle::Heading, FontId::new(24.0, semibold())),
+                (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
+            ]
+            .into();
+        });
+    }
 }
 
 pub fn status_color(s: RunStatus) -> Color32 {
@@ -38,35 +183,34 @@ pub fn status_color(s: RunStatus) -> Color32 {
     }
 }
 
-/// A coloured dot + label.
+/// shadcn "outline" badge with a coloured dot. Painted directly so it looks
+/// the same in any parent layout.
 pub fn pill(ui: &mut Ui, text: &str, color: Color32) -> egui::Response {
-    Frame::new()
-        .fill(color.gamma_multiply(0.16))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin { left: 8, right: 9, top: 2, bottom: 2 })
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
-                ui.painter().circle_filled(rect.center(), 3.5, color);
-                ui.label(RichText::new(text).small().strong().color(color));
-            })
-        })
-        .response
+    let p = pal(ui);
+    let font = egui::FontId::new(12.0, medium());
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, p.fg);
+    let size = egui::vec2(galley.size().x + 28.0, 22.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_stroke(rect, 11.0, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    painter.circle_filled(egui::pos2(rect.left() + 12.0, rect.center().y), 3.0, color);
+    painter.galley(egui::pos2(rect.left() + 20.0, rect.center().y - galley.size().y / 2.0), galley, p.fg);
+    resp
 }
 
 pub fn status_pill(ui: &mut Ui, s: RunStatus) -> egui::Response {
     pill(ui, s.as_str(), status_color(s))
 }
 
+/// shadcn "secondary" badge.
 pub fn chip(ui: &mut Ui, text: &str) {
+    let p = pal(ui);
     Frame::new()
-        .fill(ui.visuals().faint_bg_color)
-        .stroke(Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color))
-        .corner_radius(CornerRadius::same(5))
-        .inner_margin(Margin { left: 6, right: 6, top: 1, bottom: 1 })
+        .fill(p.muted)
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin { left: 8, right: 8, top: 2, bottom: 2 })
         .show(ui, |ui| {
-            ui.label(RichText::new(text).small());
+            ui.label(RichText::new(text).size(12.0).family(medium()).color(p.fg));
         });
 }
 
@@ -82,13 +226,16 @@ pub fn chips(ui: &mut Ui, items: &[String]) {
     });
 }
 
-/// A bordered card.
+/// shadcn card: border, radius, a hint of shadow.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let p = pal(ui);
+    let dark = ui.visuals().dark_mode;
     Frame::new()
-        .fill(ui.visuals().extreme_bg_color.gamma_multiply(0.35))
-        .stroke(Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color))
+        .fill(p.card)
+        .stroke(Stroke::new(1.0, p.border))
         .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(14))
+        .shadow(Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(if dark { 0 } else { 10 }) })
+        .inner_margin(Margin::same(18))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             add(ui)
@@ -97,33 +244,99 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 pub fn page_title(ui: &mut Ui, title: &str, subtitle: Option<&str>) {
-    ui.label(RichText::new(title).size(22.0).strong());
+    let p = pal(ui);
+    ui.label(RichText::new(title).size(24.0).family(semibold()).color(p.fg));
     if let Some(s) = subtitle {
-        ui.weak(s);
+        ui.label(RichText::new(s).color(p.muted_fg));
     }
-    ui.add_space(6.0);
+    ui.add_space(10.0);
 }
 
 pub fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(10.0);
-    ui.label(RichText::new(title).strong().size(15.0));
-    ui.add_space(2.0);
+    ui.add_space(14.0);
+    ui.label(RichText::new(title).size(16.0).family(semibold()).color(pal(ui).fg));
+    ui.add_space(4.0);
 }
 
 /// Label column for forms.
 pub fn field_label(ui: &mut Ui, text: &str, help: Option<&str>) {
-    let r = ui.label(RichText::new(text).strong());
+    let r = ui.label(RichText::new(text).family(medium()).color(pal(ui).fg));
     if let Some(h) = help {
         r.on_hover_text(h);
     }
 }
 
 pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).color(Color32::WHITE).strong()).fill(ACCENT))
+    let p = pal(ui);
+    ui.add(egui::Button::new(RichText::new(text).color(p.primary_fg).family(medium())).fill(p.primary).stroke(Stroke::NONE))
 }
 
 pub fn danger_button(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).color(ERR)))
+    let p = pal(ui);
+    ui.add(egui::Button::new(RichText::new(text).color(Color32::WHITE).family(medium())).fill(p.destructive).stroke(Stroke::NONE))
+}
+
+/// A muted breadcrumb link.
+pub fn back_link(ui: &mut Ui, text: &str) -> egui::Response {
+    let p = pal(ui);
+    let r = ui.add(egui::Label::new(RichText::new(format!("‹  {text}")).color(p.muted_fg)).sense(egui::Sense::click()));
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Sidebar item: full width, accent background when active or hovered.
+pub fn nav_item(ui: &mut Ui, label: &str, badge: &str, selected: bool) -> egui::Response {
+    let p = pal(ui);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
+    if selected || resp.hovered() {
+        ui.painter().rect_filled(rect, 6.0, p.accent);
+    }
+    let fam = if selected { medium() } else { FontFamily::Proportional };
+    ui.painter().text(egui::pos2(rect.left() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::new(14.0, fam), p.fg);
+    if !badge.is_empty() {
+        ui.painter().text(
+            egui::pos2(rect.right() - 10.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            badge,
+            egui::FontId::new(12.0, FontFamily::Proportional),
+            p.muted_fg,
+        );
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// shadcn Tabs: a muted track with the active option raised.
+pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    let p = pal(ui);
+    let dark = ui.visuals().dark_mode;
+    let mut changed = false;
+    Frame::new().fill(p.muted).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(3)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (opt, label) in options {
+                let selected = value == opt;
+                let font = egui::FontId::new(13.5, medium());
+                let galley = ui.painter().layout_no_wrap(label.to_string(), font.clone(), p.fg);
+                let size = egui::vec2(galley.size().x + 24.0, 28.0);
+                let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+                if selected {
+                    ui.painter().rect_filled(rect, 6.0, if dark { p.bg } else { p.card });
+                    ui.painter().rect_stroke(
+                        rect,
+                        6.0,
+                        Stroke::new(1.0, if dark { p.border } else { Color32::from_black_alpha(14) }),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                let color = if selected || resp.hovered() { p.fg } else { p.muted_fg };
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, *label, font, color);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !selected {
+                    *value = opt.clone();
+                    changed = true;
+                }
+            }
+        });
+    });
+    changed
 }
 
 pub fn ago(t: chrono::DateTime<chrono::Local>) -> String {
@@ -172,17 +385,17 @@ pub fn cost(c: Option<f64>) -> String {
 
 /// Multi-line text field holding one entry per line.
 pub fn lines_edit(ui: &mut Ui, text: &mut String, hint: &str, rows: usize) -> egui::Response {
-    ui.add(egui::TextEdit::multiline(text).hint_text(hint).desired_rows(rows).desired_width(f32::INFINITY).code_editor())
+    ui.add(egui::TextEdit::multiline(text).hint_text(hint).desired_rows(rows).desired_width(f32::INFINITY).code_editor().margin(Margin::symmetric(10, 8)))
 }
 
 pub fn split_lines(text: &str) -> Vec<String> {
     text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
 }
 
-/// iOS-style switch (from the egui demo).
+/// shadcn Switch.
 pub fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
-    let size = ui.spacing().interact_size.y * egui::vec2(1.7, 0.85);
-    let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let p = pal(ui);
+    let (rect, mut response) = ui.allocate_exact_size(egui::vec2(36.0, 20.0), egui::Sense::click());
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
@@ -190,10 +403,10 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
     if ui.is_rect_visible(rect) {
         let how_on = ui.ctx().animate_bool_responsive(response.id, *on);
         let radius = 0.5 * rect.height();
-        let bg = if *on { ACCENT } else { ui.visuals().widgets.inactive.bg_fill };
-        ui.painter().rect_filled(rect, radius, bg);
+        ui.painter().rect_filled(rect, radius, if *on { p.primary } else { p.border });
         let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
-        ui.painter().circle_filled(egui::pos2(x, rect.center().y), 0.78 * radius, Color32::WHITE);
+        let knob = if ui.visuals().dark_mode && *on { p.primary_fg } else { Color32::WHITE };
+        ui.painter().circle_filled(egui::pos2(x, rect.center().y), radius - 2.0, knob);
     }
-    response
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

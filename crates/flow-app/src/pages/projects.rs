@@ -70,7 +70,7 @@ impl FlowApp {
             card(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(name).strong().size(15.0));
+                        ui.label(RichText::new(name).family(widgets::medium()).size(15.0));
                         ui.label(RichText::new(p.source().unwrap_or_default()).monospace().small());
                         ui.horizontal_wrapped(|ui| {
                             ui.weak(format!("base {}", p.base));
@@ -112,10 +112,10 @@ impl FlowApp {
     fn project_form_ui(&mut self, ui: &mut Ui, env: &flow_runner::Env) {
         let mut form = self.project_form.take().unwrap();
         let mut action = None;
-        if ui.link("‹ Projects").clicked() {
+        if widgets::back_link(ui, "Projects").clicked() {
             action = Some("back");
         }
-        ui.label(RichText::new(form.original.clone().unwrap_or("New project".into())).size(22.0).strong());
+        ui.label(RichText::new(form.original.clone().unwrap_or("New project".into())).size(24.0).family(widgets::semibold()));
         ui.add_space(6.0);
         card(ui, |ui| {
             Grid::new("project").num_columns(2).spacing([18.0, 10.0]).show(ui, |ui| {
@@ -124,10 +124,7 @@ impl FlowApp {
                 ui.end_row();
                 field_label(ui, "Source", Some("flow keeps its own mirror; your checkout is never modified"));
                 ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut form.use_remote, false, "Local folder");
-                        ui.selectable_value(&mut form.use_remote, true, "Git remote");
-                    });
+                    widgets::segmented(ui, &mut form.use_remote, &[(false, "Local folder"), (true, "Git remote")]);
                     if form.use_remote {
                         ui.add(TextEdit::singleline(&mut form.remote).hint_text("git@github.com:me/webshop.git").desired_width(420.0));
                     } else {

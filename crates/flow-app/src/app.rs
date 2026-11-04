@@ -5,7 +5,7 @@ use crate::engine::EngineHandle;
 use crate::events::Timeline;
 use crate::form::AutomationForm;
 use crate::pages::{connectors::ConnectorsState, projects::ProjectForm, settings::SettingsState};
-use crate::widgets::{self, ACCENT, ERR, OK, WARN};
+use crate::widgets::{self, ERR, OK, WARN};
 use eframe::egui::{self, RichText};
 use flow_core::automation::{self, Automation};
 use flow_core::db::{Run, RunFilter, RunStatus};
@@ -27,7 +27,6 @@ pub enum Page {
     Runs,
     Run(String),
     Connectors,
-    Skills,
     Projects,
     Settings,
 }
@@ -105,6 +104,11 @@ pub struct Options {
 impl FlowApp {
     pub fn new(cc: &eframe::CreationContext<'_>, opts: Options) -> Self {
         widgets::apply_theme(&cc.egui_ctx);
+        match std::env::var("FLOW_APP_THEME").as_deref() {
+            Ok("light") => cc.egui_ctx.set_theme(egui::ThemePreference::Light),
+            Ok("dark") => cc.egui_ctx.set_theme(egui::ThemePreference::Dark),
+            _ => cc.egui_ctx.set_theme(egui::ThemePreference::System),
+        }
         let (tx, rx) = channel();
         let ctx = cc.egui_ctx.clone();
 
@@ -184,10 +188,9 @@ impl FlowApp {
                 self.page = Page::Connectors;
                 self.connectors.select(arg);
             }
-            "skills" => self.page = Page::Skills,
             "build-connector" => {
                 self.page = Page::Connectors;
-                self.connectors.builder = Some(Default::default());
+                self.connectors.builder = true;
             }
             "projects" => self.page = Page::Projects,
             "project" => {
@@ -348,8 +351,9 @@ impl FlowApp {
     fn nav(&mut self, ui: &mut egui::Ui) {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
-            ui.painter().rect_filled(rect, 6.0, ACCENT);
+            let p = widgets::pal(ui);
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 6.0, p.primary);
             let pts: Vec<egui::Pos2> = (0..=20)
                 .map(|i| {
                     let u = i as f32 / 20.0;
@@ -359,19 +363,18 @@ impl FlowApp {
                     )
                 })
                 .collect();
-            ui.painter().add(egui::Shape::line(pts, egui::Stroke::new(2.2, egui::Color32::WHITE)));
-            ui.label(RichText::new("Flow").size(18.0).strong());
+            ui.painter().add(egui::Shape::line(pts, egui::Stroke::new(2.2, p.primary_fg)));
+            ui.label(RichText::new("Flow").size(16.0).family(widgets::semibold()));
             if std::env::var("FLOW_DEV").is_ok() {
                 widgets::pill(ui, "DEV", WARN);
             }
         });
         ui.add_space(12.0);
         let active_runs = self.snapshot.as_ref().map(|s| s.active.len()).unwrap_or(0);
-        let items: [(&str, Page, String); 6] = [
+        let items: [(&str, Page, String); 5] = [
             ("Automations", Page::Automations, format!("{}", self.automations.len())),
             ("Runs", Page::Runs, if active_runs > 0 { format!("{active_runs} active") } else { String::new() }),
             ("Connectors", Page::Connectors, String::new()),
-            ("Skills", Page::Skills, String::new()),
             ("Projects", Page::Projects, self.env.as_ref().map(|e| e.cfg.projects.len().to_string()).unwrap_or_default()),
             ("Settings", Page::Settings, String::new()),
         ];
@@ -380,13 +383,7 @@ impl FlowApp {
                 (Page::Automation(_), Page::Automations) | (Page::Run(_), Page::Runs) => true,
                 (a, b) => a == b,
             };
-            let text = if badge.is_empty() { label.to_string() } else { format!("{label}   {badge}") };
-            let r = ui
-                .with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                    ui.add(egui::Button::selectable(selected, RichText::new(text).size(14.5)).min_size(egui::vec2(0.0, 30.0)))
-                })
-                .inner;
-            if r.clicked() {
+            if widgets::nav_item(ui, label, &badge, selected).clicked() {
                 self.page = page;
                 self.refresh();
             }
@@ -424,12 +421,16 @@ impl FlowApp {
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
+                let p = widgets::pal(ui);
                 for (msg, bad, _) in &self.toasts {
                     egui::Frame::popup(ui.style())
-                        .fill(if *bad { ERR } else { ui.visuals().window_fill })
+                        .fill(p.card)
+                        .stroke(egui::Stroke::new(1.0, p.border))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .inner_margin(egui::Margin::symmetric(16, 12))
                         .show(ui, |ui| {
-                            ui.set_max_width(380.0);
-                            ui.label(if *bad { RichText::new(msg).color(egui::Color32::WHITE) } else { RichText::new(msg) });
+                            ui.set_max_width(360.0);
+                            ui.label(RichText::new(msg).family(widgets::medium()).color(if *bad { p.destructive } else { p.fg }));
                         });
                 }
             });
@@ -482,6 +483,11 @@ fn build_tray(tx: &Sender<Msg>, ctx: &egui::Context) -> (Option<TrayIcon>, Optio
 }
 
 impl eframe::App for FlowApp {
+    /// Don't restore scroll positions and open sections between launches.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
     /// Runs even while the window is hidden (menu bar mode).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_msgs(ctx);
@@ -524,13 +530,19 @@ impl eframe::App for FlowApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let p = widgets::pal(ui);
         egui::Panel::left("nav")
-            .exact_size(196.0)
+            .exact_size(220.0)
             .resizable(false)
-            .frame(egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(10, 6)))
+            .frame(
+                egui::Frame::new()
+                    .fill(p.sidebar)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .inner_margin(egui::Margin::symmetric(12, 8)),
+            )
             .show(ui, |ui| self.nav(ui));
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(ui.visuals().window_fill).inner_margin(egui::Margin { left: 26, right: 26, top: 18, bottom: 10 }))
+            .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin { left: 32, right: 32, top: 24, bottom: 10 }))
             .show(ui, |ui| {
                 if let Some(err) = self.env_error.clone() {
                     widgets::page_title(ui, "Configuration problem", None);
@@ -562,7 +574,6 @@ impl eframe::App for FlowApp {
                         Page::Runs => self.page_runs(ui),
                         Page::Run(_) => self.page_run(ui),
                         Page::Connectors => self.page_connectors(ui),
-                        Page::Skills => self.page_skills(ui),
                         Page::Projects => self.page_projects(ui),
                         Page::Settings => self.page_settings(ui),
                     }

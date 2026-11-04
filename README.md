@@ -28,9 +28,10 @@ Requirements: Claude Code (`claude`) logged in, `git`, and macOS 11 or later. On
 | **Automations** | Turn automations on and off, run them now, and create or edit them in a form: when (manual, schedule, or connector items), where (projects), Claude settings (connectors, skill, model, budget, isolation, permissions), what happens after the run (pull request, cleanup, actions), and the prompt |
 | **Runs** | Filter the history and open a run to watch it live: Claude's messages, tool calls, sandbox denials and the result. Also the prompt and the flow, setup, stderr and network logs. You can rerun a run, or open its worktree in your editor or in Orca |
 | **Connectors** | A settings form per connector (secrets go to the macOS Keychain), a status check, "Try it" to fetch sample items, adding a connector from a folder, and **Build a connector**, which fills in Flow's Claude base prompt for building connectors |
-| **Skills** | Install, update or remove the skills bundled with Flow (`flow-pr`), optionally also into `~/.claude/skills`, and see your own skills |
 | **Projects** | Add a local folder or a git remote, with base branch, GitHub repo, setup script and extra network domains |
-| **Settings** | Pause scheduling, start at login, parallel runs, notifications, Claude login token, network allowlist, and "Check setup" (`flow doctor`) |
+| **Settings** | Pause scheduling, start at login, parallel runs, notifications, Claude login token, network allowlist, "Check setup" (`flow doctor`), and the skills folder |
+
+The UI follows [shadcn/ui](https://ui.shadcn.com): a zinc palette in light and dark (following the system), the Geist font, outline buttons and badges, and segmented tabs. Geist is bundled under the SIL Open Font License (`crates/flow-app/assets/fonts/LICENSE.TXT`).
 
 Every form writes the same files you can edit by hand: `~/.config/flow/flow.toml` (comments are kept) and `~/.config/flow/automations/*.md`.
 
@@ -68,7 +69,9 @@ pull_request:
   draft: true
 ```
 
-Install the skill first, under **Skills** or with `flow skill install flow-pr`. Then:
+The `flow-pr` skill is built into Flow and loads automatically; there's nothing to install. To customise it, put your own copy in `~/.config/flow/skills/flow-pr/SKILL.md` (**Settings → Open skills folder**). Other folders there can be used as an automation's `skill: <name>`.
+
+When the run finishes:
 1. At the end of the run, Claude uses the skill to write the title and description to `.flow/pr.md`, following the repo's PR template and style. It doesn't push and has no GitHub credentials.
 2. Flow then pushes the branch and runs `gh pr create` outside the sandbox, using your own `gh` login. Local-path projects push to their `origin`.
 3. The link is stored on the run, shown in the app, and available to actions as `{{ run.pr_url }}`.
@@ -145,7 +148,7 @@ mcp.json           optional; `{{ config.<key> }}` is filled from [connectors.<id
 
 Each `[[settings]]` entry (`key`, `label`, `kind = text|secret|url|number|bool`, `help`, `required`) becomes a field in the app's settings form for that connector.
 
-**To build your own connector,** use the ready-made Claude Code prompt in [docs/connector-prompt.md](docs/connector-prompt.md). You can also get it with `flow connector prompt` or **Connectors → Copy "build a connector" prompt** in the app. Fill in the service, the items and the actions, paste it into Claude Code, then add the result with **Add from folder…**.
+**To build your own connector,** use the ready-made Claude Code prompt in [docs/connector-prompt.md](docs/connector-prompt.md). You can also get it with `flow connector prompt` or **Connectors → Build a connector** in the app. Fill in the service, the items and the actions, paste it into Claude Code, then add the result with **Add from folder…**.
 
 For each call, flow runs the command, writes one JSON request line to its stdin and reads one JSON response line from its stdout:
 
@@ -216,7 +219,6 @@ flow automations list | show | create | edit | enable | disable | run [--dry-run
 flow runs [--failed] [--automation] [--json]     flow logs <run> [-f] [--raw]
 flow rerun <run> [--here]                        flow open <run> [--orca]
 flow connector list | prompt | add | fork | remove | test | act
-flow skill list | install <name> [--claude] | remove <name>
 ```
 
 Run ids accept unique prefixes, like git.
