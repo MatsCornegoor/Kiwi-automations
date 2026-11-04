@@ -105,11 +105,10 @@ pub struct Options {
 impl FlowApp {
     pub fn new(cc: &eframe::CreationContext<'_>, opts: Options) -> Self {
         widgets::apply_theme(&cc.egui_ctx);
-        match std::env::var("FLOW_APP_THEME").as_deref() {
-            Ok("light") => cc.egui_ctx.set_theme(egui::ThemePreference::Light),
-            Ok("dark") => cc.egui_ctx.set_theme(egui::ThemePreference::Dark),
-            _ => cc.egui_ctx.set_theme(egui::ThemePreference::System),
-        }
+        // FLOW_APP_THEME (screenshots) wins over the saved theme.
+        let saved = flow_core::FlowConfig::load(&opts.config_dir).ok().and_then(|c| c.theme);
+        let theme = std::env::var("FLOW_APP_THEME").ok().or(saved);
+        cc.egui_ctx.set_theme(crate::pages::settings::theme_from(theme.as_deref()));
         let (tx, rx) = channel();
         let ctx = cc.egui_ctx.clone();
 

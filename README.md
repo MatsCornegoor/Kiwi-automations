@@ -29,7 +29,7 @@ Requirements: Claude Code (`claude`) logged in, `git`, and macOS 11 or later. On
 | **Runs** | Filter the history and open a run to watch it live: Claude's messages, tool calls, sandbox denials and the result. Also the prompt and the flow, setup, stderr and network logs. You can rerun a run, or open its worktree in your editor or in Orca |
 | **Connectors** | A settings form per connector (secrets go to the macOS Keychain), a status check, "Try it" to fetch sample items, adding a connector from a folder, and **Build a connector**, which fills in Flow's Claude base prompt for building connectors |
 | **Projects** | Add a local folder or a git remote, with base branch, GitHub repo, setup script and extra network domains |
-| **Settings** | Pause scheduling, start at login, parallel runs, notifications, Claude login token and network allowlist |
+| **Settings** | Theme (system, light or dark), pause scheduling, start at login, parallel runs, notifications, Claude login token and network allowlist. Changes apply immediately |
 
 The UI follows [shadcn/ui](https://ui.shadcn.com): a zinc palette in light and dark (following the system), the Geist font, outline buttons and badges, and segmented tabs. Geist is bundled under the SIL Open Font License (`crates/flow-app/assets/fonts/LICENSE.TXT`).
 

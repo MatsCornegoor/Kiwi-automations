@@ -1,8 +1,8 @@
-//! Settings: engine, start at login, limits, Claude, network, tools.
+//! Settings: a list of rows that apply immediately (no Save button).
 
 use crate::app::FlowApp;
-use crate::widgets::{self, card, field_label, section, ERR};
-use eframe::egui::{self, Grid, RichText, TextEdit, Ui};
+use crate::widgets::{self, settings_row, settings_section, ERR};
+use eframe::egui::{self, RichText, TextEdit, Ui};
 use flow_core::{builtin, config_edit, secret, FlowConfig};
 use flow_engine::login;
 use std::path::Path;
@@ -11,11 +11,26 @@ use std::path::Path;
 pub struct SettingsState {
     loaded: bool,
     max_runs: usize,
-    notify: bool,
     token: String,
     keychain: bool,
     domains: String,
     error: Option<String>,
+}
+
+pub fn theme_from(s: Option<&str>) -> egui::ThemePreference {
+    match s {
+        Some("light") => egui::ThemePreference::Light,
+        Some("dark") => egui::ThemePreference::Dark,
+        _ => egui::ThemePreference::System,
+    }
+}
+
+fn theme_name(t: egui::ThemePreference) -> &'static str {
+    match t {
+        egui::ThemePreference::Light => "light",
+        egui::ThemePreference::Dark => "dark",
+        egui::ThemePreference::System => "system",
+    }
 }
 
 /// Write a default flow.toml and the built-in connectors (like `flow init`).
@@ -40,109 +55,138 @@ impl FlowApp {
         if !self.settings.loaded {
             let s = &mut self.settings;
             s.max_runs = env.cfg.max_concurrent_runs;
-            s.notify = env.cfg.notify;
             s.token = env.cfg.claude_token.clone().unwrap_or_default();
             s.keychain = cfg!(target_os = "macos");
             s.domains = env.cfg.isolation.allowed_domains.join("\n");
             s.loaded = true;
         }
+        let file = env.paths.config_file();
+        let mut save: Vec<anyhow::Result<()>> = vec![];
         widgets::page_title(ui, "Settings", None);
 
-        section(ui, "Engine");
-        card(ui, |ui| {
-            Grid::new("engine").num_columns(2).spacing([18.0, 10.0]).show(ui, |ui| {
-                field_label(ui, "Scheduling", Some("Paused: schedules and polls don't fire; Run now still works"));
-                let mut running = !self.snapshot.as_ref().is_some_and(|s| s.paused);
-                ui.horizontal(|ui| {
-                    if widgets::toggle(ui, &mut running).changed() {
-                        if let Some(e) = &self.engine {
-                            let _ = e.set_paused(!running);
-                        }
-                        self.refresh();
-                    }
-                    ui.label(if running { "Running" } else { "Paused" });
-                });
-                ui.end_row();
-                field_label(ui, "Start at login", Some("Flow starts in the menu bar when you log in"));
-                let mut on = login::is_installed();
-                if widgets::toggle(ui, &mut on).changed() {
-                    let res = if on {
-                        std::env::current_exe().map_err(anyhow::Error::from).and_then(|exe| {
-                            login::install(&exe, &["--background".to_string()], &env.paths.logs_dir().join("flow.log"), false).map(|_| ())
-                        })
-                    } else {
-                        login::uninstall(false)
-                    };
-                    match res {
-                        Ok(()) => self.toast(if on { "Flow will start at login" } else { "Flow won't start at login" }, false),
-                        Err(e) => self.toast(format!("{e:#}"), true),
-                    }
-                }
-                ui.end_row();
-                field_label(ui, "Parallel runs", Some("How many Claude sessions may run at the same time (applies after restart)"));
-                ui.add(egui::DragValue::new(&mut self.settings.max_runs).range(1..=16));
-                ui.end_row();
-                field_label(ui, "Notifications", None);
-                ui.checkbox(&mut self.settings.notify, "Notify when a run finishes");
-                ui.end_row();
-            });
+        // Appearance
+        settings_section(ui, "Appearance");
+        settings_row(ui, true, "Theme", None, |ui| {
+            let mut pref = theme_from(env.cfg.theme.as_deref());
+            if widgets::theme_switch(ui, &mut pref) {
+                ui.ctx().set_theme(pref);
+                let v = (pref != egui::ThemePreference::System).then(|| theme_name(pref).into());
+                save.push(config_edit::set_global(&file, "theme", v));
+            }
         });
 
-        section(ui, "Claude");
-        card(ui, |ui| {
-            Grid::new("claude_settings").num_columns(2).spacing([18.0, 10.0]).show(ui, |ui| {
-                field_label(ui, "Login token", Some("Optional long-lived token from `claude setup-token`. Without it, runs use your normal Claude Code login."));
-                ui.vertical(|ui| {
-                    let s = &mut self.settings;
-                    if secret::is_reference(&s.token) {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("Stored: {}", s.token)).monospace());
-                            if ui.small_button("Remove").clicked() {
-                                s.token.clear();
-                            }
-                        });
-                    } else {
-                        ui.add(TextEdit::singleline(&mut s.token).password(true).hint_text("not set — uses your Claude Code login").desired_width(360.0));
-                        if cfg!(target_os = "macos") {
-                            ui.checkbox(&mut s.keychain, "Store in macOS Keychain");
-                        }
-                    }
-                });
-                ui.end_row();
-                field_label(ui, "Network domains", Some("Domains Claude's commands may reach in every run (one per line). Connectors and projects add their own."));
-                widgets::lines_edit(ui, &mut self.settings.domains, "registry.npmjs.org", 4);
-                ui.end_row();
-            });
+        // Engine
+        settings_section(ui, "Engine");
+        let mut running = !self.snapshot.as_ref().is_some_and(|s| s.paused);
+        let paused_toggle = settings_row(ui, true, "Scheduling", Some("When off, schedules and connectors don't start runs. Run now still works."), |ui| {
+            widgets::toggle(ui, &mut running).changed()
         });
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if widgets::primary_button(ui, "Save settings").clicked() {
-                let file = env.paths.config_file();
-                let s = &mut self.settings;
-                let res = (|| -> anyhow::Result<()> {
-                    config_edit::set_global(&file, "max_concurrent_runs", Some((s.max_runs as i64).into()))?;
-                    config_edit::set_global(&file, "notify", Some(s.notify.into()))?;
-                    let mut token = s.token.trim().to_string();
-                    if !token.is_empty() && !secret::is_reference(&token) && s.keychain {
-                        token = secret::store_keychain("flow-claude-token", &token)?;
-                        s.token = token.clone();
+        if paused_toggle {
+            if let Some(e) = &self.engine {
+                let _ = e.set_paused(!running);
+            }
+            self.refresh();
+        }
+        let mut login_on = login::is_installed();
+        if settings_row(ui, false, "Start at login", Some("Flow starts in the menu bar when you log in."), |ui| widgets::toggle(ui, &mut login_on).changed()) {
+            let res = if login_on {
+                std::env::current_exe().map_err(anyhow::Error::from).and_then(|exe| {
+                    login::install(&exe, &["--background".to_string()], &env.paths.logs_dir().join("flow.log"), false).map(|_| ())
+                })
+            } else {
+                login::uninstall(false)
+            };
+            match res {
+                Ok(()) => self.toast(if login_on { "Flow will start at login" } else { "Flow won't start at login" }, false),
+                Err(e) => self.toast(format!("{e:#}"), true),
+            }
+        }
+        let max_runs = &mut self.settings.max_runs;
+        if settings_row(ui, false, "Parallel runs", Some("How many Claude sessions may run at the same time. Applies after a restart."), |ui| {
+            ui.add(egui::DragValue::new(max_runs).range(1..=16)).changed()
+        }) {
+            save.push(config_edit::set_global(&file, "max_concurrent_runs", Some((*max_runs as i64).into())));
+        }
+
+        // Notifications
+        settings_section(ui, "Notifications");
+        let mut notify = env.cfg.notify;
+        if settings_row(ui, true, "Run finished", Some("Get a notification when a run finishes. Useful for long-running automations."), |ui| {
+            widgets::toggle(ui, &mut notify).changed()
+        }) {
+            save.push(config_edit::set_global(&file, "notify", Some(notify.into())));
+        }
+
+        // Claude
+        settings_section(ui, "Claude");
+        let s = &mut self.settings;
+        let stored = secret::is_reference(&s.token);
+        let mut token_action: Option<bool> = None; // Some(true) = save, Some(false) = remove
+        settings_row(
+            ui,
+            true,
+            "Login token",
+            Some("Optional long-lived token from `claude setup-token`. Without it, runs use your Claude Code login."),
+            |ui| {
+                if stored {
+                    if ui.button("Remove").clicked() {
+                        token_action = Some(false);
                     }
-                    config_edit::set_global(&file, "claude_token", (!token.is_empty()).then(|| token.into()))?;
-                    config_edit::set_isolation_list(&file, "allowed_domains", &widgets::split_lines(&s.domains))?;
-                    Ok(())
-                })();
-                match res {
-                    Ok(()) => {
-                        self.settings.error = None;
-                        self.toast("Saved settings", false);
-                        self.refresh();
+                    ui.label(RichText::new(format!("Stored: {}", s.token)).color(widgets::pal(ui).muted_fg));
+                } else {
+                    if ui.add_enabled(!s.token.trim().is_empty(), egui::Button::new("Save")).clicked() {
+                        token_action = Some(true);
                     }
-                    Err(e) => self.settings.error = Some(format!("{e:#}")),
+                    ui.add(TextEdit::singleline(&mut s.token).password(true).hint_text("Not set").desired_width(220.0));
                 }
+            },
+        );
+        match token_action {
+            Some(true) => {
+                let mut token = s.token.trim().to_string();
+                let res = (|| -> anyhow::Result<()> {
+                    if s.keychain && !secret::is_reference(&token) {
+                        token = secret::store_keychain("flow-claude-token", &token)?;
+                    }
+                    config_edit::set_global(&file, "claude_token", Some(token.clone().into()))
+                })();
+                if res.is_ok() {
+                    s.token = token;
+                }
+                save.push(res);
             }
-            if let Some(e) = &self.settings.error {
-                ui.colored_label(ERR, e);
+            Some(false) => {
+                s.token.clear();
+                save.push(config_edit::set_global(&file, "claude_token", None));
             }
-        });
+            None => {}
+        }
+
+        // Network domains: full-width text area under the row title.
+        let p = widgets::pal(ui);
+        let y = ui.cursor().top();
+        ui.painter().hline(ui.max_rect().x_range(), y, egui::Stroke::new(1.0, p.border));
+        ui.add_space(14.0);
+        ui.label(RichText::new("Network domains").size(14.5).color(p.fg));
+        ui.label(RichText::new("Domains Claude's commands may reach in every run, one per line. Connectors and projects add their own.").size(13.0).color(p.muted_fg));
+        ui.add_space(4.0);
+        let r = widgets::lines_edit(ui, &mut self.settings.domains, "registry.npmjs.org", 4);
+        if r.lost_focus() && widgets::split_lines(&self.settings.domains) != env.cfg.isolation.allowed_domains {
+            save.push(config_edit::set_isolation_list(&file, "allowed_domains", &widgets::split_lines(&self.settings.domains)));
+        }
+        ui.add_space(14.0);
+
+        if let Some(e) = &self.settings.error {
+            ui.colored_label(ERR, e);
+        }
+        if !save.is_empty() {
+            match save.into_iter().collect::<anyhow::Result<Vec<()>>>() {
+                Ok(_) => {
+                    self.settings.error = None;
+                    self.refresh();
+                }
+                Err(e) => self.settings.error = Some(format!("{e:#}")),
+            }
+        }
     }
 }

@@ -21,6 +21,9 @@ pub struct FlowConfig {
     /// `keychain:flow-claude`. Passed as `CLAUDE_CODE_OAUTH_TOKEN`.
     #[serde(default)]
     pub claude_token: Option<String>,
+    /// App theme: `system` (default), `light` or `dark`.
+    #[serde(default)]
+    pub theme: Option<String>,
     /// Path to the `claude` binary (default: found on PATH).
     #[serde(default)]
     pub claude_bin: Option<String>,

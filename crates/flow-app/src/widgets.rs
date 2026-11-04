@@ -554,3 +554,95 @@ pub fn multi_select(
         });
     changed
 }
+
+// ---- settings list ----------------------------------------------------------
+
+/// A settings section title.
+pub fn settings_section(ui: &mut Ui, title: &str) {
+    ui.add_space(22.0);
+    ui.label(RichText::new(title).size(17.0).family(semibold()).color(pal(ui).fg));
+    ui.add_space(6.0);
+}
+
+/// One settings row: title (and optional muted description) on the left,
+/// the control right-aligned, a hairline divider above unless `first`.
+pub fn settings_row<R>(ui: &mut Ui, first: bool, title: &str, desc: Option<&str>, control: impl FnOnce(&mut Ui) -> R) -> R {
+    let p = pal(ui);
+    if !first {
+        let y = ui.cursor().top();
+        let x = ui.max_rect().x_range();
+        ui.painter().hline(x, y, Stroke::new(1.0, p.border));
+    }
+    ui.add_space(14.0);
+    let r = ui
+        .horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_max_width((ui.available_width() - 260.0).max(240.0));
+                if desc.is_none() {
+                    // Line up with a 32-34px control.
+                    ui.add_space(7.0);
+                }
+                ui.label(RichText::new(title).size(14.5).color(p.fg));
+                if let Some(d) = desc {
+                    ui.add(egui::Label::new(RichText::new(d).size(13.0).color(p.muted_fg)).wrap());
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control).inner
+        })
+        .inner;
+    ui.add_space(14.0);
+    r
+}
+
+/// System / Light / Dark switch with icons (monitor, sun, moon).
+pub fn theme_switch(ui: &mut Ui, value: &mut egui::ThemePreference) -> bool {
+    use egui::ThemePreference as T;
+    let p = pal(ui);
+    let dark = ui.visuals().dark_mode;
+    let mut changed = false;
+    Frame::new().fill(p.muted).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(3)).show(ui, |ui| {
+        // Always left-to-right (monitor, sun, moon), even in right-aligned rows.
+        ui.allocate_ui_with_layout(egui::vec2(100.0, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (opt, tip) in [(T::System, "Match system"), (T::Light, "Light"), (T::Dark, "Dark")] {
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(32.0, 28.0), egui::Sense::click());
+                let selected = *value == opt;
+                if selected {
+                    ui.painter().rect_filled(rect, 6.0, if dark { p.bg } else { p.card });
+                    ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, if dark { p.border } else { Color32::from_black_alpha(14) }), egui::StrokeKind::Inside);
+                }
+                let col = if selected || resp.hovered() { p.fg } else { p.muted_fg };
+                let s = Stroke::new(1.4, col);
+                let c = rect.center();
+                let painter = ui.painter();
+                match opt {
+                    T::System => {
+                        let screen = egui::Rect::from_center_size(egui::pos2(c.x, c.y - 1.5), egui::vec2(15.0, 10.0));
+                        painter.rect_stroke(screen, 2.0, s, egui::StrokeKind::Middle);
+                        painter.line_segment([egui::pos2(c.x, c.y + 3.5), egui::pos2(c.x, c.y + 6.0)], s);
+                        painter.line_segment([egui::pos2(c.x - 4.0, c.y + 6.0), egui::pos2(c.x + 4.0, c.y + 6.0)], s);
+                    }
+                    T::Light => {
+                        painter.circle_stroke(c, 3.2, s);
+                        for i in 0..8 {
+                            let a = i as f32 * std::f32::consts::TAU / 8.0;
+                            let (dx, dy) = (a.cos(), a.sin());
+                            painter.line_segment([egui::pos2(c.x + dx * 5.4, c.y + dy * 5.4), egui::pos2(c.x + dx * 7.2, c.y + dy * 7.2)], s);
+                        }
+                    }
+                    T::Dark => {
+                        // Crescent: a circle with a background-coloured bite.
+                        painter.circle_filled(c, 6.5, col);
+                        let bite = if selected { if dark { p.bg } else { p.card } } else { p.muted };
+                        painter.circle_filled(egui::pos2(c.x + 3.2, c.y - 2.6), 5.6, bite);
+                    }
+                }
+                if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !selected {
+                    *value = opt;
+                    changed = true;
+                }
+            }
+        });
+    });
+    changed
+}
