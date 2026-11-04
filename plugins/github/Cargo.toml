@@ -1,0 +1,16 @@
+[package]
+name = "flow-github"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Built-in github plugin for flow"
+
+[[bin]]
+name = "flow-github"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+flow-plugin-sdk.workspace = true
+ureq.workspace = true

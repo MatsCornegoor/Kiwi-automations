@@ -1,0 +1,113 @@
+use std::path::{Path, PathBuf};
+
+/// Expand a leading `~` to the home directory.
+pub fn expand(p: &str) -> PathBuf {
+    if p == "~" {
+        return home();
+    }
+    if let Some(rest) = p.strip_prefix("~/") {
+        return home().join(rest);
+    }
+    PathBuf::from(p)
+}
+
+pub fn home() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// Where flow keeps its configuration and its data.
+#[derive(Debug, Clone)]
+pub struct Paths {
+    /// `~/.config/flow` (override with `FLOW_CONFIG_DIR`).
+    pub config_dir: PathBuf,
+    /// `~/.flow` (override with `root` in flow.toml or `FLOW_ROOT`).
+    pub root: PathBuf,
+}
+
+impl Paths {
+    pub fn config_dir_default() -> PathBuf {
+        std::env::var("FLOW_CONFIG_DIR")
+            .map(|p| expand(&p))
+            .unwrap_or_else(|_| home().join(".config/flow"))
+    }
+
+    pub fn new(config_dir: PathBuf, root: PathBuf) -> Self {
+        Self { config_dir, root }
+    }
+
+    pub fn config_file(&self) -> PathBuf {
+        self.config_dir.join("flow.toml")
+    }
+    pub fn automations_dir(&self) -> PathBuf {
+        self.config_dir.join("automations")
+    }
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.config_dir.join("plugins")
+    }
+    pub fn repos_dir(&self) -> PathBuf {
+        self.root.join("repos")
+    }
+    pub fn mirror(&self, project: &str) -> PathBuf {
+        self.repos_dir().join(format!("{project}.git"))
+    }
+    pub fn worktrees_dir(&self) -> PathBuf {
+        self.root.join("worktrees")
+    }
+    pub fn worktree(&self, project: &str, run_id: &str) -> PathBuf {
+        self.worktrees_dir().join(project).join(run_id)
+    }
+    pub fn runs_dir(&self) -> PathBuf {
+        self.root.join("runs")
+    }
+    pub fn run_dir(&self, run_id: &str) -> PathBuf {
+        self.runs_dir().join(run_id)
+    }
+    pub fn logs_dir(&self) -> PathBuf {
+        self.root.join("logs")
+    }
+    pub fn log_file(&self, run_id: &str) -> PathBuf {
+        self.logs_dir().join(format!("{run_id}.jsonl"))
+    }
+    pub fn stderr_file(&self, run_id: &str) -> PathBuf {
+        self.logs_dir().join(format!("{run_id}.stderr"))
+    }
+    pub fn db_file(&self) -> PathBuf {
+        self.root.join("flow.db")
+    }
+    pub fn socket(&self) -> PathBuf {
+        self.root.join("flowd.sock")
+    }
+
+    pub fn ensure(&self) -> std::io::Result<()> {
+        for d in [
+            self.config_dir.clone(),
+            self.automations_dir(),
+            self.plugins_dir(),
+            self.root.clone(),
+            self.repos_dir(),
+            self.worktrees_dir(),
+            self.runs_dir(),
+            self.logs_dir(),
+        ] {
+            std::fs::create_dir_all(d)?;
+        }
+        Ok(())
+    }
+}
+
+/// Canonicalize if possible (resolves `/var` → `/private/var` on macOS),
+/// otherwise return the path unchanged.
+pub fn canonical(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expands_tilde() {
+        assert_eq!(expand("~/x"), home().join("x"));
+        assert_eq!(expand("/abs"), PathBuf::from("/abs"));
+    }
+}

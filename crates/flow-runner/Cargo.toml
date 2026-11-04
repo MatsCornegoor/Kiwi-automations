@@ -1,0 +1,19 @@
+[package]
+name = "flow-runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Mirrors, worktrees, isolation and Claude sessions for flow"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+flow-core.workspace = true
+flow-plugin-sdk.workspace = true
+wait-timeout = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

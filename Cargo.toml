@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/flow-plugin-sdk",
+  "crates/flow-core",
+  "crates/flow-runner",
+  "crates/flowd",
+  "crates/flow-cli",
+  "plugins/github",
+  "plugins/todoist",
+  "plugins/timer",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+toml = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ureq = { version = "2", features = ["json"] }
+flow-plugin-sdk = { path = "crates/flow-plugin-sdk" }
+flow-core = { path = "crates/flow-core" }
+flow-runner = { path = "crates/flow-runner" }

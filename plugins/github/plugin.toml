@@ -1,0 +1,14 @@
+id = "github"
+version = "0.1.0"
+description = "GitHub issues, pull requests and notifications"
+sdk = "1"
+command = "flow-github"
+
+[provides]
+sources = ["issues", "prs", "notifications"]
+actions = ["comment", "label", "close", "open_pr"]
+skills = ["fix-issue", "review-pr"]
+mcp = true
+
+[network]
+allowed_domains = ["github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com"]
