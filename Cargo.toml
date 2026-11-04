@@ -8,7 +8,6 @@ members = [
   "crates/flow-cli",
   "plugins/github",
   "plugins/todoist",
-  "plugins/timer",
 ]
 
 [workspace.package]

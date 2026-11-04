@@ -477,16 +477,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "flow-timer"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "flow-plugin-sdk",
- "serde_json",
-]
-
-[[package]]
 name = "flow-todoist"
 version = "0.1.0"
 dependencies = [

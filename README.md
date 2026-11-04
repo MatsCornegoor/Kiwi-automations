@@ -153,7 +153,6 @@ In Rust, implement `flow_plugin_sdk::Plugin` and call `serve()`. The built-in pl
 |---|---|---|---|
 | `github` | `issues`, `prs`, `notifications` | `comment`, `label`, `close`, `open_pr` | `fix-issue`, `review-pr` (+ GitHub MCP) |
 | `todoist` | `tasks` (`filter`, `project_id`, `label`) | `comment`, `close`, `label`, `update` | `do-task` |
-| `timer` | `tick` (`every: hour/day/week/month`) | – | – |
 
 ```sh
 flow plugin list
@@ -210,7 +209,7 @@ crates/flow-core         config, automations, schedules, dedupe/state (SQLite), 
 crates/flow-runner       mirrors, worktrees, isolation settings, Seatbelt profile, proxy, claude, actions
 crates/flowd             scheduler, run queue (global + per-project limits), unix socket API, web UI (ui/index.html)
 crates/flow-cli          `flow`
-plugins/{github,todoist,timer}
+plugins/{github,todoist}
 ```
 
 ## Known limitations

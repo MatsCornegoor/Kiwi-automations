@@ -78,11 +78,10 @@ EOF
 
   cat > "$FLOW_CONFIG_DIR/automations/demo-hourly.md" <<'EOF'
 ---
-description: Timer plugin demo — one run per hour while enabled
+description: Built-in timer demo — runs every hour while enabled
 trigger:
-  source: timer.tick
-  query: { every: hour }
-  poll: every 5m
+  schedule: hourly
+missed_run_grace: 30m
 projects: [demo]
 claude:
   model: haiku
@@ -90,7 +89,7 @@ claude:
 cleanup: delete
 enabled: false
 ---
-It is {{ item.bucket }}. Read README.md and reply with a one-line summary. Do not change files.
+It is {{ now }}. Read README.md and reply with a one-line summary. Do not change files.
 EOF
   echo "created dev instance in $DEV"
 fi

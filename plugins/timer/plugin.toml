@@ -1,8 +1,0 @@
-id = "timer"
-version = "0.1.0"
-description = "Produces one item per time bucket (hour, day, week, month)"
-sdk = "1"
-command = "flow-timer"
-
-[provides]
-sources = ["tick"]

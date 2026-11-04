@@ -54,10 +54,6 @@ pub const BUILTINS: &[Builtin] = &[
             f!("todoist", "src/main.rs", source),
         ],
     },
-    Builtin {
-        id: "timer",
-        files: &[f!("timer", "plugin.toml"), f!("timer", "src/main.rs", source)],
-    },
 ];
 
 /// The SDK source path at build time, used by forks to depend on the SDK.
@@ -86,7 +82,6 @@ pub fn install(b: &Builtin, plugins_dir: &Path, overwrite: bool) -> Result<bool>
 fn deps(id: &str) -> &'static str {
     match id {
         "github" | "todoist" => "ureq = { version = \"2\", features = [\"json\"] }\n",
-        "timer" => "chrono = \"0.4\"\n",
         _ => "",
     }
 }
@@ -146,7 +141,7 @@ mod tests {
         }
         let reg = Registry::load(dir.path());
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
-        assert_eq!(reg.plugins.len(), 3);
+        assert_eq!(reg.plugins.len(), 2);
         let gh = reg.require("github").unwrap();
         for s in &gh.manifest.provides.skills {
             assert!(gh.skill_dir(s).join("SKILL.md").exists());
