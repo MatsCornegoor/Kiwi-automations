@@ -21,3 +21,4 @@ flow-runner.workspace = true
 flow-plugin-sdk.workspace = true
 flowd = { path = "../flowd" }
 clap = { version = "4", features = ["derive"] }
+serde_yaml.workspace = true

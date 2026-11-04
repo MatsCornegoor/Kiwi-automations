@@ -1,1 +1,113 @@
-fn main(){}
+//! `flow` — local Claude Code automations.
+
+mod automations;
+mod init;
+mod plugins;
+mod pretty;
+mod runs;
+mod selftest;
+mod service;
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(name = "flow", version, about = "Local Claude Code automations: plugins trigger isolated, sandboxed Claude sessions in git worktrees")]
+struct Cli {
+    /// Config folder (default ~/.config/flow, or $FLOW_CONFIG_DIR).
+    #[arg(long, global = true)]
+    config_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Create flow.toml, install built-in plugins and an example automation.
+    Init {
+        /// Overwrite built-in plugin files with the bundled versions.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Install the background service (launchd on macOS, systemd --user on Linux).
+    Install,
+    /// Remove the background service.
+    Uninstall,
+    /// Daemon state, active runs and next fire times.
+    Status,
+    /// Check that claude, git, the sandbox, config and plugins work.
+    Doctor,
+    /// Manage automations.
+    #[command(subcommand, alias = "a")]
+    Automations(automations::Cmd),
+    /// Recent runs.
+    Runs(runs::RunsArgs),
+    /// Show a run's logs.
+    Logs(runs::LogsArgs),
+    /// Run a previous run again with the same inputs.
+    Rerun {
+        run: String,
+        /// Run in this process instead of the daemon.
+        #[arg(long)]
+        here: bool,
+    },
+    /// Open a run's worktree in your editor (or Orca).
+    Open {
+        run: String,
+        /// Add the worktree to Orca instead.
+        #[arg(long)]
+        orca: bool,
+    },
+    /// Manage plugins.
+    #[command(subcommand, alias = "p")]
+    Plugin(plugins::Cmd),
+    /// Run real Claude sessions that try to escape the isolation and check they fail.
+    Selftest {
+        /// Model for the probe sessions.
+        #[arg(long, default_value = "haiku")]
+        model: String,
+        /// Also test `isolation: strict`.
+        #[arg(long)]
+        strict: bool,
+        /// Keep the temporary project and runs.
+        #[arg(long)]
+        keep: bool,
+    },
+}
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_env("FLOW_LOG").unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .with_target(false)
+        .without_time()
+        .init();
+    let cli = Cli::parse();
+    if let Err(e) = run(cli) {
+        eprintln!("error: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run(cli: Cli) -> Result<()> {
+    let config_dir = cli
+        .config_dir
+        .map(|p| flow_core::paths::expand(&p.to_string_lossy()))
+        .unwrap_or_else(flow_core::Paths::config_dir_default);
+    match cli.cmd {
+        Cmd::Init { force } => init::run(&config_dir, force),
+        Cmd::Install => service::install(&config_dir),
+        Cmd::Uninstall => service::uninstall(),
+        Cmd::Status => service::status(&config_dir),
+        Cmd::Doctor => service::doctor(&config_dir),
+        Cmd::Automations(c) => automations::run(&config_dir, c),
+        Cmd::Runs(a) => runs::list(&config_dir, a),
+        Cmd::Logs(a) => runs::logs(&config_dir, a),
+        Cmd::Rerun { run, here } => runs::rerun(&config_dir, &run, here),
+        Cmd::Open { run, orca } => runs::open(&config_dir, &run, orca),
+        Cmd::Plugin(c) => plugins::run(&config_dir, c),
+        Cmd::Selftest { model, strict, keep } => selftest::run(&config_dir, &model, strict, keep),
+    }
+}
