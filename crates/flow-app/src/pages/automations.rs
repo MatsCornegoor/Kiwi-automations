@@ -7,7 +7,7 @@ use eframe::egui::{self, ComboBox, Grid, RichText, TextEdit, Ui};
 use flow_core::automation::{Automation, Cleanup, IsolationMode, SessionMode};
 use flow_core::db::RunFilter;
 
-const MODELS: [(&str, &str); 4] = [("", "Default"), ("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku")];
+const MODELS: [(&str, &str); 5] = [("", "Default"), ("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku"), ("\u{0}custom", "Custom")];
 
 impl FlowApp {
     pub fn page_automations(&mut self, ui: &mut Ui) {
@@ -356,9 +356,16 @@ impl FlowApp {
                 ui.end_row();
                 field_label(ui, "Model", None);
                 ui.horizontal(|ui| {
+                    const CUSTOM: &str = "\u{0}custom";
                     let opts: Vec<(String, &str)> = MODELS.iter().map(|(v, l)| (v.to_string(), *l)).collect();
-                    widgets::segmented(ui, &mut form.model, &opts);
-                    ui.add(TextEdit::singleline(&mut form.model).hint_text("model id").desired_width(160.0));
+                    let mut choice = if form.custom_model { CUSTOM.to_string() } else { form.model.clone() };
+                    if widgets::segmented(ui, &mut choice, &opts) {
+                        form.custom_model = choice == CUSTOM;
+                        form.model = if form.custom_model { String::new() } else { choice };
+                    }
+                    if form.custom_model {
+                        ui.add(TextEdit::singleline(&mut form.model).hint_text("e.g. claude-sonnet-5-5").desired_width(200.0));
+                    }
                 });
                 ui.end_row();
                 field_label(ui, "Budget", Some("Maximum spend per run"));

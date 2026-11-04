@@ -41,6 +41,9 @@ impl ScheduleMode {
     }
 }
 
+/// Model aliases offered as tabs (`""` = Claude Code's default).
+pub const MODEL_PRESETS: [&str; 4] = ["", "sonnet", "opus", "haiku"];
+
 pub const WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +98,8 @@ pub struct AutomationForm {
     pub skill: String,
 
     pub model: String,
+    /// A model id that isn't one of the presets (shows the text field).
+    pub custom_model: bool,
     pub budget_enabled: bool,
     pub budget: f64,
     pub timeout: String,
@@ -246,6 +251,7 @@ impl AutomationForm {
             uses: m.uses.clone(),
             skill: m.skill.clone().unwrap_or_default(),
             model: c.model.clone().unwrap_or_default(),
+            custom_model: c.model.as_deref().is_some_and(|m| !MODEL_PRESETS.contains(&m)),
             budget_enabled: c.max_budget_usd.is_some(),
             budget: c.max_budget_usd.unwrap_or(2.0),
             timeout: c.timeout.clone().unwrap_or_default(),

@@ -93,6 +93,8 @@ pub struct FlowApp {
     screenshot: Option<(PathBuf, u32)>,
     /// Scroll the page to the bottom (screenshot specs ending in `#bottom`).
     scroll_bottom: bool,
+    /// Scroll to this offset once (screenshot specs ending in `#scroll=<px>`).
+    scroll_to: Option<f32>,
 }
 
 pub struct Options {
@@ -156,6 +158,7 @@ impl FlowApp {
             quitting: Arc::new(AtomicBool::new(false)),
             screenshot: opts.screenshot.map(|p| (p, 0)),
             scroll_bottom: false,
+            scroll_to: None,
         };
         app.refresh();
         if let Some(p) = opts.page {
@@ -170,6 +173,13 @@ impl FlowApp {
         let spec = match spec.strip_suffix("#bottom") {
             Some(s) => {
                 self.scroll_bottom = true;
+                s
+            }
+            None => spec,
+        };
+        let spec = match spec.split_once("#scroll=") {
+            Some((s, px)) => {
+                self.scroll_to = px.parse().ok();
                 s
             }
             None => spec,
@@ -574,7 +584,11 @@ impl eframe::App for FlowApp {
                     }
                     return;
                 }
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                if let Some(px) = self.scroll_to {
+                    area = area.vertical_scroll_offset(px);
+                }
+                area.show(ui, |ui| {
                     match self.page.clone() {
                         Page::Automations => self.page_automations(ui),
                         Page::Automation(_) => self.page_automation_form(ui),
