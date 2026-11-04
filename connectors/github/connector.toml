@@ -10,5 +10,19 @@ actions = ["comment", "label", "close", "open_pr"]
 skills = ["fix-issue", "review-pr"]
 mcp = true
 
+[[settings]]
+key = "token"
+label = "GitHub token"
+kind = "secret"
+placeholder = "cmd:gh auth token"
+help = "Leave empty to use `gh auth token`. Needs repo + issues scope for actions."
+
+[[settings]]
+key = "api"
+label = "API URL"
+kind = "url"
+placeholder = "https://api.github.com"
+help = "Only for GitHub Enterprise."
+
 [network]
 allowed_domains = ["github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com"]

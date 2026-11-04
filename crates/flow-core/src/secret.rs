@@ -8,6 +8,19 @@
 use anyhow::{bail, Context, Result};
 use std::process::Command;
 
+/// Store a secret in the macOS keychain under `service` and return the
+/// reference to put in flow.toml (`keychain:<service>`).
+pub fn store_keychain(service: &str, value: &str) -> Result<String> {
+    let out = Command::new("security")
+        .args(["add-generic-password", "-U", "-a", "flow", "-s", service, "-w", value])
+        .output()
+        .context("running `security`")?;
+    if !out.status.success() {
+        bail!("storing `{service}` in the keychain failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(format!("keychain:{service}"))
+}
+
 pub fn is_reference(value: &str) -> bool {
     value.starts_with("keychain:") || value.starts_with("env:") || value.starts_with("cmd:")
 }

@@ -505,3 +505,172 @@ Fix {{item.title}}.
         assert!(!Automation::load(&p).unwrap().meta.enabled);
     }
 }
+
+impl Default for Meta {
+    fn default() -> Self {
+        Meta {
+            name: None,
+            description: None,
+            trigger: Trigger { backfill: true, ..Default::default() },
+            retrigger: Retrigger::Never,
+            projects: Some(ProjectSel::One("*".into())),
+            route: None,
+            precheck: None,
+            missed_run_grace: None,
+            session: SessionMode::Fresh,
+            uses: vec![],
+            skill: None,
+            claude: ClaudeOpts::default(),
+            isolation: IsolationMode::Standard,
+            push: false,
+            autocommit: true,
+            on_success: vec![],
+            on_failure: vec![],
+            cleanup: Cleanup::KeepIfChanged,
+            enabled: false,
+        }
+    }
+}
+
+fn kebab<T: Serialize>(v: &T) -> serde_yaml::Value {
+    serde_yaml::to_value(v).unwrap_or(serde_yaml::Value::Null)
+}
+
+/// Write frontmatter + prompt, leaving out everything that equals the
+/// default so files written by the app stay short and readable.
+pub fn to_markdown(meta: &Meta, prompt: &str) -> String {
+    use serde_yaml::{Mapping, Value as Y};
+    let s = |v: &str| Y::String(v.to_string());
+    let opt = |m: &mut Mapping, k: &str, v: &Option<String>| {
+        if let Some(v) = v.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            m.insert(s(k), s(v));
+        }
+    };
+    let mut m = Mapping::new();
+    opt(&mut m, "name", &meta.name);
+    opt(&mut m, "description", &meta.description);
+
+    let t = &meta.trigger;
+    let mut tm = Mapping::new();
+    opt(&mut tm, "source", &t.source);
+    if t.source.is_some() && !t.query.is_null() && t.query.as_object().is_none_or(|o| !o.is_empty()) {
+        tm.insert(s("query"), serde_yaml::to_value(&t.query).unwrap_or(Y::Null));
+    }
+    opt(&mut tm, "poll", &t.poll);
+    opt(&mut tm, "schedule", &t.schedule);
+    if t.source.is_some() && !t.backfill {
+        tm.insert(s("backfill"), Y::Bool(false));
+    }
+    if !tm.is_empty() {
+        m.insert(s("trigger"), Y::Mapping(tm));
+    }
+    if meta.retrigger != Retrigger::Never {
+        m.insert(s("retrigger"), kebab(&meta.retrigger));
+    }
+    if let Some(r) = meta.route.as_deref().filter(|r| !r.trim().is_empty()) {
+        m.insert(s("route"), s(r));
+    } else {
+        match &meta.projects {
+            Some(ProjectSel::One(p)) => {
+                m.insert(s("projects"), s(p));
+            }
+            Some(ProjectSel::List(l)) => {
+                m.insert(s("projects"), Y::Sequence(l.iter().map(|p| s(p)).collect()));
+            }
+            None => {}
+        }
+    }
+    opt(&mut m, "precheck", &meta.precheck);
+    opt(&mut m, "missed_run_grace", &meta.missed_run_grace);
+    if meta.session != SessionMode::Fresh {
+        m.insert(s("session"), kebab(&meta.session));
+    }
+    if !meta.uses.is_empty() {
+        m.insert(s("uses"), Y::Sequence(meta.uses.iter().map(|u| s(u)).collect()));
+    }
+    opt(&mut m, "skill", &meta.skill);
+
+    let c = &meta.claude;
+    let mut cm = Mapping::new();
+    opt(&mut cm, "model", &c.model);
+    if let Some(b) = c.max_budget_usd {
+        cm.insert(s("max_budget_usd"), serde_yaml::to_value(b).unwrap_or(Y::Null));
+    }
+    opt(&mut cm, "timeout", &c.timeout);
+    if let Some(tools) = &c.allowed_tools {
+        cm.insert(s("allowed_tools"), Y::Sequence(tools.iter().map(|t| s(t)).collect()));
+    }
+    if !c.denied_tools.is_empty() {
+        cm.insert(s("denied_tools"), Y::Sequence(c.denied_tools.iter().map(|t| s(t)).collect()));
+    }
+    if !c.allowed_domains.is_empty() {
+        cm.insert(s("allowed_domains"), Y::Sequence(c.allowed_domains.iter().map(|t| s(t)).collect()));
+    }
+    opt(&mut cm, "append_system_prompt", &c.append_system_prompt);
+    if !cm.is_empty() {
+        m.insert(s("claude"), Y::Mapping(cm));
+    }
+    if meta.isolation != IsolationMode::Standard {
+        m.insert(s("isolation"), kebab(&meta.isolation));
+    }
+    if meta.push {
+        m.insert(s("push"), Y::Bool(true));
+    }
+    if !meta.autocommit {
+        m.insert(s("autocommit"), Y::Bool(false));
+    }
+    for (key, list) in [("on_success", &meta.on_success), ("on_failure", &meta.on_failure)] {
+        if !list.is_empty() {
+            m.insert(s(key), serde_yaml::to_value(list).unwrap_or(Y::Null));
+        }
+    }
+    if meta.cleanup != Cleanup::KeepIfChanged {
+        m.insert(s("cleanup"), kebab(&meta.cleanup));
+    }
+    m.insert(s("enabled"), Y::Bool(meta.enabled));
+    let yaml = serde_yaml::to_string(&m).unwrap_or_default();
+    format!("---\n{yaml}---\n{}\n", prompt.trim())
+}
+
+#[cfg(test)]
+mod form_tests {
+    use super::*;
+
+    #[test]
+    fn roundtrips_through_markdown() {
+        let mut meta = Meta::default();
+        meta.description = Some("Fix issues".into());
+        meta.trigger.source = Some("github.issues".into());
+        meta.trigger.query = serde_json::json!({ "label": "claude" });
+        meta.trigger.poll = Some("every 15m".into());
+        meta.route = Some("{{ item.repo }}".into());
+        meta.uses = vec!["github".into()];
+        meta.skill = Some("github:fix-issue".into());
+        meta.claude.model = Some("sonnet".into());
+        meta.claude.max_budget_usd = Some(2.5);
+        meta.push = true;
+        meta.isolation = IsolationMode::Strict;
+        meta.on_success = vec![[("github.comment".to_string(), Value::String("done {{ run.branch }}".into()))].into_iter().collect()];
+        meta.enabled = true;
+        let text = to_markdown(&meta, "Fix {{ item.title }}");
+        let a = Automation::parse(Path::new("x.md"), &text).unwrap();
+        assert_eq!(a.meta.trigger.query["label"], "claude");
+        assert_eq!(a.meta.route.as_deref(), Some("{{ item.repo }}"));
+        assert_eq!(a.meta.claude.max_budget_usd, Some(2.5));
+        assert_eq!(a.meta.isolation, IsolationMode::Strict);
+        assert_eq!(a.on_success().unwrap()[0].action, "comment");
+        assert!(a.meta.enabled && a.meta.push && a.meta.autocommit);
+        assert_eq!(a.prompt.trim(), "Fix {{ item.title }}");
+        // Defaults are omitted.
+        assert!(!text.contains("cleanup") && !text.contains("session") && !text.contains("autocommit"));
+    }
+
+    #[test]
+    fn minimal_schedule() {
+        let mut meta = Meta::default();
+        meta.trigger.schedule = Some("weekdays 09:00".into());
+        let text = to_markdown(&meta, "Hi");
+        assert_eq!(text, "---\ntrigger:\n  schedule: weekdays 09:00\nprojects: '*'\nenabled: false\n---\nHi\n");
+        Automation::parse(Path::new("x.md"), &text).unwrap();
+    }
+}

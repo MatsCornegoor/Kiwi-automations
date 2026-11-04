@@ -4,6 +4,13 @@ description = "Todoist tasks as a source; comment on, label and complete tasks"
 sdk = "1"
 command = "flow-todoist"
 
+[[settings]]
+key = "token"
+label = "API token"
+kind = "secret"
+required = true
+help = "Todoist → Settings → Integrations → Developer."
+
 [provides]
 sources = ["tasks"]
 actions = ["comment", "close", "label", "update"]

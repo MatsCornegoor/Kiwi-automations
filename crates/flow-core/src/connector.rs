@@ -31,6 +31,9 @@ pub struct Manifest {
     pub provides: Provides,
     #[serde(default)]
     pub network: Network,
+    /// Settings shown as a form in the app; stored in `[connectors.<id>]`.
+    #[serde(default)]
+    pub settings: Vec<Setting>,
     /// Seconds before a call is killed.
     #[serde(default = "default_timeout")]
     pub timeout: u64,
@@ -48,6 +51,28 @@ pub struct Provides {
     /// The connector ships an `mcp.json` with MCP servers for Claude.
     #[serde(default)]
     pub mcp: bool,
+}
+
+/// One field of a connector's settings form.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Setting {
+    pub key: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    /// `text` (default), `secret`, `url`, `number` or `bool`.
+    #[serde(default = "default_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub help: Option<String>,
+    #[serde(default)]
+    pub placeholder: Option<String>,
+    #[serde(default)]
+    pub required: bool,
+}
+
+fn default_kind() -> String {
+    "text".into()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
