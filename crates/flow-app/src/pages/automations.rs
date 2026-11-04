@@ -272,7 +272,8 @@ impl FlowApp {
                         if let Some(i) = remove {
                             form.query.remove(i);
                         }
-                        if ui.small_button("+ Add filter").clicked() {
+                        ui.add_space(4.0);
+                        if ui.add(egui::Button::new("+ Add filter").min_size(egui::vec2(120.0, 32.0))).clicked() {
                             form.query.push(QueryRow { key: String::new(), value: String::new() });
                         }
                     });
@@ -445,7 +446,8 @@ impl FlowApp {
                 if let Some(i) = remove {
                     rows.remove(i);
                 }
-                if ui.small_button("+ Add action").clicked() {
+                ui.add_space(6.0);
+                if ui.add(egui::Button::new("+ Add action").min_size(egui::vec2(130.0, 32.0))).clicked() {
                     rows.push(ActionRow::default());
                 }
             }
