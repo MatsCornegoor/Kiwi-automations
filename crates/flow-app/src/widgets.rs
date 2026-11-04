@@ -545,9 +545,9 @@ pub fn multi_select(
 
 /// A settings section title.
 pub fn settings_section(ui: &mut Ui, title: &str) {
-    ui.add_space(22.0);
+    ui.add_space(44.0);
     ui.label(RichText::new(title).size(17.0).family(semibold()).color(pal(ui).fg));
-    ui.add_space(6.0);
+    ui.add_space(8.0);
 }
 
 /// One settings row: title (and optional muted description) on the left,
