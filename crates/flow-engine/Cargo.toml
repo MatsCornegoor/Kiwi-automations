@@ -1,16 +1,9 @@
 [package]
-name = "flowd"
+name = "flow-engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "flow daemon: scheduler, plugin polling and run queue"
-
-[lib]
-path = "src/lib.rs"
-
-[[bin]]
-name = "flowd"
-path = "src/main.rs"
+description = "The flow engine: scheduler, connector polling, run queue and control socket"
 
 [dependencies]
 anyhow.workspace = true
@@ -18,9 +11,7 @@ serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 tracing.workspace = true
-tracing-subscriber.workspace = true
 flow-core.workspace = true
 flow-runner.workspace = true
-flow-plugin-sdk.workspace = true
+flow-connector-sdk.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
-axum = "0.7"

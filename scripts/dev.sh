@@ -130,6 +130,6 @@ if [[ $WATCH == 1 ]]; then
     exit 1
   fi
   cd "$REPO"
-  exec cargo watch -q -w crates -w plugins -i 'crates/flowd/ui/*' -x build -s "$BIN/flow up --no-check"
+  exec cargo watch -q -w crates -w connectors -i 'crates/flowd/ui/*' -x build -s "$BIN/flow up --no-check"
 fi
 exec "$BIN/flow" up --no-check $OPEN

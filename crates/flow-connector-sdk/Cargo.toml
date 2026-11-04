@@ -1,9 +1,9 @@
 [package]
-name = "flow-plugin-sdk"
+name = "flow-connector-sdk"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Protocol types and helpers for writing flow plugins"
+description = "Protocol types and helpers for writing flow connectors"
 
 [dependencies]
 anyhow.workspace = true

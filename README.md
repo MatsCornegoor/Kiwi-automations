@@ -1,9 +1,9 @@
 # flow
 
-Local Claude Code automations, written in Rust. Plugins (GitHub, Todoist, timers, or anything you script) produce items. Each new item starts a headless Claude Code session in its own git worktree. The session is sandboxed so it can only touch flow's own folder.
+Local Claude Code automations, written in Rust. Connectors (GitHub, Todoist, timers, or anything you script) produce items. Each new item starts a headless Claude Code session in its own git worktree. The session is sandboxed so it can only touch flow's own folder.
 
 ```
- plugins ──items──► flowd (scheduler + dedupe) ──► runner: mirror → worktree → claude -p → push → actions
+ connectors ──items──► flowd (scheduler + dedupe) ──► runner: mirror → worktree → claude -p → push → actions
 ```
 
 The design is in [PLAN.md](PLAN.md).
@@ -11,7 +11,7 @@ The design is in [PLAN.md](PLAN.md).
 ## Install and run
 
 ```sh
-make install     # flow, flowd and the built-in plugins → ~/.cargo/bin
+make install     # flow, flowd and the built-in connectors → ~/.cargo/bin
 flow up --open   # one command: init if needed, checks, daemon + web UI (Ctrl-C to stop)
 ```
 
@@ -23,7 +23,7 @@ flow ui          # open the web UI
 flow status
 ```
 
-Useful checks: `flow doctor` covers claude, git, the sandbox, projects, plugins and automations. `flow selftest` starts real Claude sessions that try to escape the isolation; every attempt must fail.
+Useful checks: `flow doctor` covers claude, git, the sandbox, projects, connectors and automations. `flow selftest` starts real Claude sessions that try to escape the isolation; every attempt must fail.
 
 ## Web UI
 
@@ -31,7 +31,7 @@ Useful checks: `flow doctor` covers claude, git, the sandbox, projects, plugins 
 - see automations with an on/off switch and a "Run now" button, and edit them with validation on save
 - browse run history with filters
 - watch a run live: Claude's tool calls, sandbox denials, the result, the prompt, and the setup, stderr and network logs
-- rerun a run, open its worktree in your editor or Orca, and see plugins and projects
+- rerun a run, open its worktree in your editor or Orca, and see connectors and projects
 
 The server binds to loopback only, rejects non-localhost `Host` headers, and requires a per-process token on every request that changes something.
 
@@ -59,7 +59,7 @@ repo = "me/webshop"                        # routes GitHub items to this project
 base = "main"
 setup = "pnpm install --frozen-lockfile"   # runs in every new worktree
 
-[plugins.github]
+[connectors.github]
 token = "cmd:gh auth token"                # or keychain:flow-github / env:GITHUB_TOKEN
 ```
 
@@ -79,7 +79,7 @@ Each automation is a markdown file in `~/.config/flow/automations/`. The frontma
 ```markdown
 ---
 trigger:
-  source: github.issues              # <plugin>.<source>; omit for schedule-only
+  source: github.issues              # <connector>.<source>; omit for schedule-only
   query: { label: claude }
   poll: every 15m                    # or schedule: hourly | daily 08:30 | weekdays 09:00 |
                                      #   weekly fri 17:00 | "0 9 * * 1-5" | "RRULE:FREQ=WEEKLY;BYDAY=TU"
@@ -89,7 +89,7 @@ projects: [webshop, api]             # or "*", or `route: "{{ item.repo }}"`
 precheck: "gh auth status"           # non-zero exit → run recorded as skipped
 missed_run_grace: 2h                 # after sleep: fire the latest missed occurrence once if within grace
 session: fresh                       # fresh | reuse (resume the previous session in its worktree)
-uses: [github]                       # attach these plugins' skills + MCP servers
+uses: [github]                       # attach these connectors' skills + MCP servers
 skill: github:fix-issue
 claude:
   model: sonnet
@@ -115,17 +115,17 @@ enabled: false
 {{ item.body }}
 ```
 
-Templates can use `item.*` (the plugin's fields plus `id` and `rev`), `project.name/base/repo`, `run.id/branch/worktree/status/changed/pushed/result/cost_usd`, `automation.name` and `now`.
+Templates can use `item.*` (the connector's fields plus `id` and `rev`), `project.name/base/repo`, `run.id/branch/worktree/status/changed/pushed/result/cost_usd`, `automation.name` and `now`.
 
-## Plugins
+## Connectors
 
-A plugin is a folder in `~/.config/flow/plugins/<id>/`:
+A connector is a folder in `~/.config/flow/connectors/<id>/`:
 
 ```
-plugin.toml        id, command, provides.{sources,actions,skills,mcp}, network.allowed_domains
+connector.toml        id, command, provides.{sources,actions,skills,mcp}, network.allowed_domains
 bin/…              the executable (any language)
 skills/<name>/SKILL.md
-mcp.json           optional; `{{ config.<key> }}` is filled from [plugins.<id>] in flow.toml
+mcp.json           optional; `{{ config.<key> }}` is filled from [connectors.<id>] in flow.toml
 ```
 
 For each call, flow runs the command, writes one JSON request line to its stdin and reads one JSON response line from its stdout:
@@ -139,7 +139,7 @@ For each call, flow runs the command, writes one JSON request line to its stdin 
 ← {"ok":true,"protocol":1}
 ```
 
-A plugin written in shell:
+A connector written in shell:
 
 ```sh
 #!/bin/sh
@@ -147,18 +147,18 @@ read req
 echo '{"ok":true,"items":[{"id":"hello:1","rev":"1","fields":{"title":"Hello"}}]}'
 ```
 
-In Rust, implement `flow_plugin_sdk::Plugin` and call `serve()`. The built-in plugins are forkable, like bb's. `flow plugin fork github my-github` writes the source together with a standalone `Cargo.toml` and builds it, so you get a renamed copy you can edit.
+In Rust, implement `flow_connector_sdk::Connector` and call `serve()`. The built-in connectors are forkable, like bb's. `flow connector fork github my-github` writes the source together with a standalone `Cargo.toml` and builds it, so you get a renamed copy you can edit.
 
-| Plugin | Sources | Actions | Skills |
+| Connector | Sources | Actions | Skills |
 |---|---|---|---|
 | `github` | `issues`, `prs`, `notifications` | `comment`, `label`, `close`, `open_pr` | `fix-issue`, `review-pr` (+ GitHub MCP) |
 | `todoist` | `tasks` (`filter`, `project_id`, `label`) | `comment`, `close`, `label`, `update` | `do-task` |
 
 ```sh
-flow plugin list
-flow plugin test github issues --query '{"repo":"me/webshop","label":"claude"}'
-flow plugin act todoist comment --item '{"task_id":"123"}' --args '{"content":"hi"}'
-flow plugin add ./my-plugin | git+https://github.com/me/flow-linear
+flow connector list
+flow connector test github issues --query '{"repo":"me/webshop","label":"claude"}'
+flow connector act todoist comment --item '{"task_id":"123"}' --args '{"content":"hi"}'
+flow connector add ./my-connector | git+https://github.com/me/flow-linear
 ```
 
 ## Isolation
@@ -172,7 +172,7 @@ Claude can only touch flow's root folder (`~/.flow`). Projects are cloned there 
   - your home folder is unreadable except the root and package caches
   - writes go only to the worktree and its mirror
   - credentials are denied
-  - the network is limited to an allowlist (built from the automation, the project, the plugins and `[isolation]`)
+  - the network is limited to an allowlist (built from the automation, the project, the connectors and `[isolation]`)
 - `allowUnsandboxedCommands: false` and `failIfUnavailable: true` mean there is never an unsandboxed fallback.
 - The environment is cleared, so tokens in flow's environment never reach Claude.
 
@@ -196,7 +196,7 @@ flow up [--open] | ui | init | install | uninstall | status | doctor | selftest 
 flow automations list | show | create | edit | enable | disable | run [--dry-run|--daemon|--all|--item|--project] | runs | remove
 flow runs [--failed] [--automation] [--json]     flow logs <run> [-f] [--raw]
 flow rerun <run> [--here]                        flow open <run> [--orca]
-flow plugin list | add | fork | remove | test | act
+flow connector list | add | fork | remove | test | act
 ```
 
 Run ids accept unique prefixes, like git.
@@ -204,12 +204,12 @@ Run ids accept unique prefixes, like git.
 ## Layout
 
 ```
-crates/flow-plugin-sdk   protocol types + serve()
-crates/flow-core         config, automations, schedules, dedupe/state (SQLite), plugin host, built-ins
+crates/flow-connector-sdk   protocol types + serve()
+crates/flow-core         config, automations, schedules, dedupe/state (SQLite), connector host, built-ins
 crates/flow-runner       mirrors, worktrees, isolation settings, Seatbelt profile, proxy, claude, actions
 crates/flowd             scheduler, run queue (global + per-project limits), unix socket API, web UI (ui/index.html)
 crates/flow-cli          `flow`
-plugins/{github,todoist}
+connectors/{github,todoist}
 ```
 
 ## Known limitations
@@ -218,4 +218,4 @@ plugins/{github,todoist}
 - Strict-mode networking only works for tools that respect `HTTPS_PROXY`. Anything else is blocked by Seatbelt rather than leaking.
 - Linux support (systemd unit, bubblewrap sandbox) is implemented but untested. Strict mode is macOS-only.
 - `flow open --orca` adds the worktree to Orca as a repo through `orca repo add`.
-- `max_concurrent_runs` is read when the daemon starts. Automations, plugins and projects reload on every tick, every 20 seconds.
+- `max_concurrent_runs` is read when the daemon starts. Automations, connectors and projects reload on every tick, every 20 seconds.

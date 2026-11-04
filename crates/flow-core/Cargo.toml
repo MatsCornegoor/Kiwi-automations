@@ -3,7 +3,7 @@ name = "flow-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Config, automations, schedules, plugins and state for flow"
+description = "Config, automations, schedules, connectors and state for flow"
 
 [dependencies]
 anyhow.workspace = true
@@ -13,7 +13,7 @@ serde_yaml.workspace = true
 toml.workspace = true
 chrono.workspace = true
 tracing.workspace = true
-flow-plugin-sdk.workspace = true
+flow-connector-sdk.workspace = true
 croner = "2"
 rrule = "0.13"
 humantime = "2"

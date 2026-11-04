@@ -5,7 +5,7 @@ use anyhow::Result;
 use flow_core::automation::Automation;
 use flow_core::db::RunStatus;
 use flow_core::paths::home;
-use flow_core::plugin::Registry;
+use flow_core::connector::Registry;
 use flow_core::FlowConfig;
 use flow_runner::{Env, RunRequest};
 use serde_json::Value;

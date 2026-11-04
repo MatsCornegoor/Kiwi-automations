@@ -2,7 +2,7 @@
 
 mod automations;
 mod init;
-mod plugins;
+mod connectors;
 mod pretty;
 mod runs;
 mod selftest;
@@ -13,7 +13,7 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "flow", version, about = "Local Claude Code automations: plugins trigger isolated, sandboxed Claude sessions in git worktrees")]
+#[command(name = "flow", version, about = "Local Claude Code automations: connectors trigger isolated, sandboxed Claude sessions in git worktrees")]
 struct Cli {
     /// Config folder (default ~/.config/flow, or $FLOW_CONFIG_DIR).
     #[arg(long, global = true)]
@@ -24,31 +24,29 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Create flow.toml, install built-in plugins and an example automation.
+    /// Create flow.toml, install built-in connectors and an example automation.
     Init {
-        /// Overwrite built-in plugin files with the bundled versions.
+        /// Overwrite built-in connector files with the bundled versions.
         #[arg(long)]
         force: bool,
     },
-    /// Start everything in the foreground: init if needed, check, then run the
-    /// daemon and web UI (Ctrl-C to stop).
+    /// Run the engine headless in the foreground (servers; the Flow app runs it otherwise).
     Up {
         /// Skip `flow doctor` checks.
         #[arg(long)]
         no_check: bool,
-        /// Open the web UI in the browser once it's up.
-        #[arg(long)]
-        open: bool,
     },
-    /// Open the web UI in the browser.
-    Ui,
-    /// Install the background service (launchd on macOS, systemd --user on Linux).
+    /// Start flow at login (the Flow app if installed, otherwise headless `flow up`).
     Install,
-    /// Remove the background service.
+    /// Stop starting flow at login.
     Uninstall,
+    /// Pause scheduling in the running app/engine (manual runs still work).
+    Pause,
+    /// Resume scheduling.
+    Resume,
     /// Daemon state, active runs and next fire times.
     Status,
-    /// Check that claude, git, the sandbox, config and plugins work.
+    /// Check that claude, git, the sandbox, config and connectors work.
     Doctor,
     /// Manage automations.
     #[command(subcommand, alias = "a")]
@@ -71,9 +69,9 @@ enum Cmd {
         #[arg(long)]
         orca: bool,
     },
-    /// Manage plugins.
+    /// Manage connectors (data sources and actions).
     #[command(subcommand, alias = "p")]
-    Plugin(plugins::Cmd),
+    Connector(connectors::Cmd),
     /// Run real Claude sessions that try to escape the isolation and check they fail.
     Selftest {
         /// Model for the probe sessions.
@@ -112,8 +110,9 @@ fn run(cli: Cli) -> Result<()> {
         .unwrap_or_else(flow_core::Paths::config_dir_default);
     match cli.cmd {
         Cmd::Init { force } => init::run(&config_dir, force),
-        Cmd::Up { no_check, open } => service::up(&config_dir, no_check, open),
-        Cmd::Ui => service::open_ui(&config_dir),
+        Cmd::Up { no_check } => service::up(&config_dir, no_check),
+        Cmd::Pause => service::pause(&config_dir, true),
+        Cmd::Resume => service::pause(&config_dir, false),
         Cmd::Install => service::install(&config_dir),
         Cmd::Uninstall => service::uninstall(),
         Cmd::Status => service::status(&config_dir),
@@ -123,7 +122,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Logs(a) => runs::logs(&config_dir, a),
         Cmd::Rerun { run, here } => runs::rerun(&config_dir, &run, here),
         Cmd::Open { run, orca } => runs::open(&config_dir, &run, orca),
-        Cmd::Plugin(c) => plugins::run(&config_dir, c),
+        Cmd::Connector(c) => connectors::run(&config_dir, c),
         Cmd::Selftest { model, strict, keep } => selftest::run(&config_dir, &model, strict, keep),
     }
 }

@@ -1,5 +1,6 @@
-//! The flow daemon: fires schedules and polls, queues runs with concurrency
-//! limits, and answers the CLI over a unix socket.
+//! The flow engine: fires schedules and polls, queues runs with concurrency
+//! limits, and answers the CLI over a unix socket. It runs inside the desktop
+//! app (`flow-app`) or headless (`flow up`).
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
@@ -13,12 +14,13 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use tokio::sync::{Mutex, Semaphore};
 
-mod http;
+pub mod login;
 
 pub const TICK: Duration = Duration::from_secs(20);
 
@@ -41,6 +43,18 @@ pub struct AutomationStatus {
     pub error: Option<String>,
 }
 
+/// A point-in-time view of the engine for the app and `flow status`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub pid: u32,
+    pub started: Option<DateTime<Local>>,
+    pub paused: bool,
+    pub max_concurrent_runs: usize,
+    pub active: Vec<ActiveRun>,
+    pub automations: Vec<AutomationStatus>,
+    pub load_errors: Vec<String>,
+}
+
 #[derive(Default)]
 struct State {
     active: HashMap<String, ActiveRun>,
@@ -53,8 +67,9 @@ struct State {
 }
 
 #[derive(Clone)]
-pub(crate) struct Daemon {
+struct Core {
     config_dir: PathBuf,
+    paused: Arc<AtomicBool>,
     state: Arc<Mutex<State>>,
     global: Arc<Semaphore>,
     projects: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
@@ -77,6 +92,8 @@ pub enum Request {
     },
     /// Re-run a previous run.
     Rerun { run: String },
+    /// Pause or resume scheduling (manual runs still work).
+    Pause { paused: bool },
 }
 
 pub fn describe_trigger(a: &Automation) -> String {
@@ -94,8 +111,8 @@ pub fn describe_trigger(a: &Automation) -> String {
     }
 }
 
-impl Daemon {
-    pub(crate) fn env(&self) -> Result<Env> {
+impl Core {
+    fn env(&self) -> Result<Env> {
         Env::load(self.config_dir.clone())
     }
 
@@ -152,7 +169,7 @@ impl Daemon {
         Ok(ids)
     }
 
-    /// Collect requests for an automation (plugin fetch + dedupe) and dispatch.
+    /// Collect requests for an automation (connector fetch + dedupe) and dispatch.
     async fn fire(&self, env: Env, a: Automation, opts: CollectOpts) -> Result<Vec<String>> {
         {
             let mut st = self.state.lock().await;
@@ -198,6 +215,13 @@ impl Daemon {
                 continue;
             };
             if !a.meta.enabled {
+                statuses.push(status);
+                continue;
+            }
+            if self.paused.load(Ordering::Relaxed) {
+                // Paused: show the next occurrence but don't fire. Missed
+                // occurrences are handled by the grace window on resume.
+                status.next = schedule.next_after(status.last_fired.unwrap_or(now));
                 statuses.push(status);
                 continue;
             }
@@ -251,7 +275,48 @@ impl Daemon {
         Ok(())
     }
 
-    pub(crate) async fn handle(&self, req: Request) -> Value {
+    async fn snapshot(&self) -> Snapshot {
+        let st = self.state.lock().await;
+        let mut active: Vec<ActiveRun> = st.active.values().cloned().collect();
+        active.sort_by_key(|a| a.since);
+        Snapshot {
+            pid: std::process::id(),
+            started: st.started,
+            paused: self.paused.load(Ordering::Relaxed),
+            max_concurrent_runs: st.max_concurrent_runs,
+            active,
+            automations: st.automations.clone(),
+            load_errors: st.load_errors.clone(),
+        }
+    }
+
+    async fn trigger(&self, automation: &str, opts: CollectOpts) -> Result<Vec<String>> {
+        let env = self.env()?;
+        let a = automation::find(&env.paths.automations_dir(), automation)?;
+        let ids = self.fire(env, a, opts).await?;
+        // Refresh statuses so the app sees the new state immediately.
+        let _ = self.tick_status_only().await;
+        Ok(ids)
+    }
+
+    async fn rerun(&self, run: &str) -> Result<Vec<String>> {
+        let env = self.env()?;
+        let db = env.db()?;
+        let prev = db.get_run(run)?.with_context(|| format!("no run `{run}`"))?;
+        anyhow::ensure!(prev.project != "-", "run {} was a missed schedule; run the automation instead", prev.id);
+        let req = flow_runner::run::rerun_request(&env, &prev)?;
+        self.dispatch(env, vec![req]).await
+    }
+
+    /// Recompute automation statuses without firing anything.
+    async fn tick_status_only(&self) -> Result<()> {
+        let was = self.paused.swap(true, Ordering::Relaxed);
+        let r = self.tick().await;
+        self.paused.store(was, Ordering::Relaxed);
+        r
+    }
+
+    async fn handle(&self, req: Request) -> Value {
         match self.handle_inner(req).await {
             Ok(v) => v,
             Err(e) => json!({ "ok": false, "error": format!("{e:#}") }),
@@ -262,116 +327,151 @@ impl Daemon {
         Ok(match req {
             Request::Ping => json!({ "ok": true, "pid": std::process::id() }),
             Request::Status => {
-                let st = self.state.lock().await;
-                let mut active: Vec<&ActiveRun> = st.active.values().collect();
-                active.sort_by_key(|a| a.since);
-                json!({
-                    "ok": true,
-                    "pid": std::process::id(),
-                    "started": st.started,
-                    "max_concurrent_runs": st.max_concurrent_runs,
-                    "active": active,
-                    "automations": st.automations,
-                    "load_errors": st.load_errors,
-                })
+                let mut v = serde_json::to_value(self.snapshot().await)?;
+                v["ok"] = json!(true);
+                v
             }
             Request::Trigger { automation, project, item, all } => {
-                let env = self.env()?;
-                let a = automation::find(&env.paths.automations_dir(), &automation)?;
                 let opts = CollectOpts { ignore_dedupe: all, item, project, trigger: "manual".into() };
-                let ids = self.fire(env, a, opts).await?;
-                json!({ "ok": true, "runs": ids })
+                json!({ "ok": true, "runs": self.trigger(&automation, opts).await? })
             }
-            Request::Rerun { run } => {
-                let env = self.env()?;
-                let db = env.db()?;
-                let prev = db.get_run(&run)?.with_context(|| format!("no run `{run}`"))?;
-                let req = flow_runner::run::rerun_request(&env, &prev)?;
-                let ids = self.dispatch(env, vec![req]).await?;
-                json!({ "ok": true, "runs": ids })
+            Request::Rerun { run } => json!({ "ok": true, "runs": self.rerun(&run).await? }),
+            Request::Pause { paused } => {
+                self.paused.store(paused, Ordering::Relaxed);
+                json!({ "ok": true, "paused": paused })
             }
         })
     }
 }
 
-/// Run the daemon until SIGINT/SIGTERM.
-pub async fn serve(config_dir: PathBuf) -> Result<()> {
-    let env = Env::load(config_dir.clone())?;
-    let interrupted = env.db()?.fail_interrupted()?;
-    if interrupted > 0 {
-        tracing::warn!("marked {interrupted} interrupted run(s) as failed");
-    }
-    let daemon = Daemon {
-        config_dir,
-        state: Arc::new(Mutex::new(State {
-            started: Some(Local::now()),
-            max_concurrent_runs: env.cfg.max_concurrent_runs,
-            ..Default::default()
-        })),
-        global: Arc::new(Semaphore::new(env.cfg.max_concurrent_runs)),
-        projects: Default::default(),
-    };
+/// A running engine. Dropping it (or calling [`Engine::shutdown`]) stops
+/// the scheduler and removes the control socket; runs in progress are marked
+/// interrupted on the next start.
+pub struct Engine {
+    rt: tokio::runtime::Runtime,
+    core: Core,
+    socket: PathBuf,
+    pub config_dir: PathBuf,
+}
 
-    let socket = env.paths.socket();
-    if socket.exists() {
-        if request(&socket, &Request::Ping).is_ok() {
-            anyhow::bail!("flowd is already running ({})", socket.display());
-        }
-        std::fs::remove_file(&socket)?;
-    }
-    let listener = UnixListener::bind(&socket).with_context(|| format!("binding {}", socket.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
-    }
-    tracing::info!(socket = %socket.display(), max_concurrent_runs = env.cfg.max_concurrent_runs, "flowd started");
-
-    // Socket server.
-    let d = daemon.clone();
-    tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else { continue };
-            let d = d.clone();
-            tokio::spawn(async move {
-                let (r, mut w) = stream.into_split();
-                let mut lines = BufReader::new(r).lines();
-                if let Ok(Some(line)) = lines.next_line().await {
-                    let resp = match serde_json::from_str::<Request>(&line) {
-                        Ok(req) => d.handle(req).await,
-                        Err(e) => json!({ "ok": false, "error": format!("bad request: {e}") }),
-                    };
-                    let _ = w.write_all(format!("{resp}\n").as_bytes()).await;
-                }
-            });
-        }
-    });
-
-    // Scheduler loop. Wall-clock based, so sleep/wake is handled by the
-    // missed-run logic on the next tick.
-    let d = daemon.clone();
-    tokio::spawn(async move {
-        loop {
-            if let Err(e) = d.tick().await {
-                tracing::error!("tick failed: {e:#}");
+impl Engine {
+    /// Start the scheduler and the control socket on a background runtime.
+    pub fn start(config_dir: PathBuf) -> Result<Engine> {
+        let env = Env::load(config_dir.clone())?;
+        let socket = env.paths.socket();
+        if socket.exists() {
+            if request(&socket, &Request::Ping).is_ok() {
+                anyhow::bail!("flow is already running (socket {})", socket.display());
             }
-            tokio::time::sleep(TICK).await;
+            std::fs::remove_file(&socket)?;
         }
-    });
+        let interrupted = env.db()?.fail_interrupted()?;
+        if interrupted > 0 {
+            tracing::warn!("marked {interrupted} interrupted run(s) as failed");
+        }
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().thread_name("flow-engine").build()?;
+        let core = Core {
+            config_dir: config_dir.clone(),
+            paused: Arc::new(AtomicBool::new(false)),
+            state: Arc::new(Mutex::new(State {
+                started: Some(Local::now()),
+                max_concurrent_runs: env.cfg.max_concurrent_runs,
+                ..Default::default()
+            })),
+            global: Arc::new(Semaphore::new(env.cfg.max_concurrent_runs)),
+            projects: Default::default(),
+        };
 
-    if env.cfg.ui {
-        let port = env.cfg.ui_port;
-        let d = daemon.clone();
-        tokio::spawn(async move {
-            if let Err(e) = http::serve(d, port).await {
-                tracing::error!("web UI failed: {e:#}");
+        let listener = {
+            let _g = rt.enter();
+            UnixListener::bind(&socket).with_context(|| format!("binding {}", socket.display()))?
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+        }
+        tracing::info!(socket = %socket.display(), max_concurrent_runs = env.cfg.max_concurrent_runs, "engine started");
+
+        // Control socket (CLI).
+        let c = core.clone();
+        rt.spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else { continue };
+                let c = c.clone();
+                tokio::spawn(async move {
+                    let (r, mut w) = stream.into_split();
+                    let mut lines = BufReader::new(r).lines();
+                    if let Ok(Some(line)) = lines.next_line().await {
+                        let resp = match serde_json::from_str::<Request>(&line) {
+                            Ok(req) => c.handle(req).await,
+                            Err(e) => json!({ "ok": false, "error": format!("bad request: {e}") }),
+                        };
+                        let _ = w.write_all(format!("{resp}\n").as_bytes()).await;
+                    }
+                });
             }
         });
+
+        // Scheduler loop. Wall-clock based, so sleep/wake is handled by the
+        // missed-run logic on the next tick.
+        let c = core.clone();
+        rt.spawn(async move {
+            loop {
+                if let Err(e) = c.tick().await {
+                    tracing::error!("tick failed: {e:#}");
+                }
+                tokio::time::sleep(TICK).await;
+            }
+        });
+
+        Ok(Engine { rt, core, socket, config_dir })
     }
 
-    shutdown_signal().await;
-    tracing::info!("flowd stopping");
-    let _ = std::fs::remove_file(&socket);
+    pub fn snapshot(&self) -> Snapshot {
+        self.rt.block_on(self.core.snapshot())
+    }
+
+    /// Fire an automation now. Blocks while the source connector is fetched;
+    /// call from a worker thread in UIs.
+    pub fn trigger(&self, automation: &str, all: bool) -> Result<Vec<String>> {
+        let opts = CollectOpts { ignore_dedupe: all, trigger: "manual".into(), ..Default::default() };
+        self.rt.block_on(self.core.trigger(automation, opts))
+    }
+
+    pub fn rerun(&self, run: &str) -> Result<Vec<String>> {
+        self.rt.block_on(self.core.rerun(run))
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.core.paused.store(paused, Ordering::Relaxed);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.core.paused.load(Ordering::Relaxed)
+    }
+
+    /// Recompute automation statuses now (after editing automations).
+    pub fn refresh(&self) {
+        let _ = self.rt.block_on(self.core.tick_status_only());
+    }
+
+    pub fn shutdown(self) {
+        drop(self);
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+/// Run the engine headless until SIGINT/SIGTERM (`flow up`).
+pub fn serve(config_dir: PathBuf) -> Result<()> {
+    let engine = Engine::start(config_dir)?;
+    engine.rt.block_on(shutdown_signal());
+    tracing::info!("engine stopping");
     Ok(())
 }
 
@@ -392,14 +492,14 @@ async fn shutdown_signal() {
 pub fn request(socket: &Path, req: &Request) -> Result<Value> {
     use std::io::{BufRead, Write};
     let mut stream = std::os::unix::net::UnixStream::connect(socket)
-        .with_context(|| format!("connecting to flowd at {} (is it running? `flow install` or `flowd`)", socket.display()))?;
+        .with_context(|| format!("flow is not running (no socket at {}); open the Flow app or run `flow up`", socket.display()))?;
     stream.set_read_timeout(Some(Duration::from_secs(120)))?;
     writeln!(stream, "{}", serde_json::to_string(req)?)?;
     let mut line = String::new();
     std::io::BufReader::new(stream).read_line(&mut line)?;
-    let v: Value = serde_json::from_str(&line).context("invalid response from flowd")?;
+    let v: Value = serde_json::from_str(&line).context("invalid response from flow")?;
     if v["ok"] != true {
-        anyhow::bail!("{}", v["error"].as_str().unwrap_or("flowd error"));
+        anyhow::bail!("{}", v["error"].as_str().unwrap_or("flow error"));
     }
     Ok(v)
 }

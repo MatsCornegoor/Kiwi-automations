@@ -1,14 +1,14 @@
-//! Protocol types and a tiny runtime for writing flow plugins.
+//! Protocol types and a tiny runtime for writing flow connectors.
 //!
-//! A plugin is an executable. For every call, flow spawns it, writes one JSON
+//! A connector is an executable. For every call, flow spawns it, writes one JSON
 //! [`Request`] line to stdin and reads one JSON [`Response`] line from stdout.
 //! Anything written to stderr ends up in flow's logs.
 //!
 //! ```no_run
-//! use flow_plugin_sdk::{Plugin, FetchRequest, ActRequest, Item, serve};
+//! use flow_connector_sdk::{Connector, FetchRequest, ActRequest, Item, serve};
 //!
 //! struct Hello;
-//! impl Plugin for Hello {
+//! impl Connector for Hello {
 //!     fn fetch(&self, req: FetchRequest) -> anyhow::Result<Vec<Item>> {
 //!         Ok(vec![Item::new("hello:1", "1").field("title", "Hello")])
 //!     }
@@ -23,14 +23,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::io::{BufRead, Write};
 
-/// Protocol version spoken by this SDK. Plugins declare the minimum they need
-/// with `sdk = "1"` in `plugin.toml`.
+/// Protocol version spoken by this SDK. Connectors declare the minimum they need
+/// with `sdk = "1"` in `connector.toml`.
 pub const PROTOCOL_VERSION: u32 = 1;
 
 /// A unit of work produced by a source.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Item {
-    /// Stable identifier, unique within the plugin (e.g. `gh:owner/repo#42`).
+    /// Stable identifier, unique within the connector (e.g. `gh:owner/repo#42`).
     pub id: String,
     /// Revision marker; when it changes the item counts as updated
     /// (e.g. an `updated_at` timestamp).
@@ -106,7 +106,7 @@ pub struct ActRequest {
 pub enum Request {
     Fetch(FetchRequest),
     Act(ActRequest),
-    /// Health check; plugins answer with their protocol version.
+    /// Health check; connectors answer with their protocol version.
     Ping,
 }
 
@@ -136,21 +136,21 @@ impl Response {
     }
 }
 
-/// Implement this for your plugin and hand it to [`serve`].
-pub trait Plugin {
+/// Implement this for your connector and hand it to [`serve`].
+pub trait Connector {
     fn fetch(&self, req: FetchRequest) -> anyhow::Result<Vec<Item>>;
     fn act(&self, req: ActRequest) -> anyhow::Result<Value>;
 }
 
 /// Handle a single request (useful for tests).
-pub fn handle<P: Plugin>(plugin: &P, req: Request) -> Response {
+pub fn handle<P: Connector>(connector: &P, req: Request) -> Response {
     match req {
         Request::Ping => Response { ok: true, protocol: Some(PROTOCOL_VERSION), ..Default::default() },
-        Request::Fetch(r) => match plugin.fetch(r) {
+        Request::Fetch(r) => match connector.fetch(r) {
             Ok(items) => Response::items(items),
             Err(e) => Response::error(format!("{e:#}")),
         },
-        Request::Act(r) => match plugin.act(r) {
+        Request::Act(r) => match connector.act(r) {
             Ok(v) => Response::result(v),
             Err(e) => Response::error(format!("{e:#}")),
         },
@@ -158,12 +158,12 @@ pub fn handle<P: Plugin>(plugin: &P, req: Request) -> Response {
 }
 
 /// Read one request from stdin, write one response to stdout, exit.
-pub fn serve<P: Plugin>(plugin: P) {
+pub fn serve<P: Connector>(connector: P) {
     let stdin = std::io::stdin();
     let mut line = String::new();
     let response = match stdin.lock().read_line(&mut line) {
         Ok(_) => match serde_json::from_str::<Request>(line.trim()) {
-            Ok(req) => handle(&plugin, req),
+            Ok(req) => handle(&connector, req),
             Err(e) => Response::error(format!("invalid request: {e}")),
         },
         Err(e) => Response::error(format!("failed to read stdin: {e}")),

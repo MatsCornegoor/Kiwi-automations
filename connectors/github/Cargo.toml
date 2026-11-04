@@ -1,16 +1,16 @@
 [package]
-name = "flow-todoist"
+name = "flow-github"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Built-in todoist plugin for flow"
+description = "Built-in github connector for flow"
 
 [[bin]]
-name = "flow-todoist"
+name = "flow-github"
 path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
 serde_json.workspace = true
-flow-plugin-sdk.workspace = true
+flow-connector-sdk.workspace = true
 ureq.workspace = true

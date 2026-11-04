@@ -202,7 +202,7 @@ pub fn find_claude(configured: Option<&str>) -> Result<PathBuf> {
         }
         anyhow::bail!("claude_bin `{c}` not found");
     }
-    if let Some(p) = flow_core::plugin::which("claude") {
+    if let Some(p) = flow_core::connector::which("claude") {
         return Ok(p);
     }
     for c in ["~/.local/bin/claude", "~/.claude/local/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"] {

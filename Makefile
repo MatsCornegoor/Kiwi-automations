@@ -24,6 +24,6 @@ test:
 lint:
 	cargo clippy --all-targets
 
-install:    ## install flow, flowd and the built-in plugins into ~/.cargo/bin
-	for p in crates/flow-cli crates/flowd plugins/github plugins/todoist; do cargo install --quiet --path $$p || exit 1; done
+install:    ## install flow, flowd and the built-in connectors into ~/.cargo/bin
+	for p in crates/flow-cli crates/flowd connectors/github connectors/todoist; do cargo install --quiet --path $$p || exit 1; done
 	@echo "installed — next: flow up (foreground) or flow init && flow install (background)"

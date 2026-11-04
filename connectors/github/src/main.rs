@@ -1,4 +1,4 @@
-//! GitHub plugin for flow.
+//! GitHub connector for flow.
 //!
 //! Sources
 //! - `issues` / `prs`: GitHub search. Query keys: `q` (raw search string) or
@@ -15,7 +15,7 @@
 //! Config: `token` (default: `gh auth token`), `api` (default api.github.com).
 
 use anyhow::{bail, Context, Result};
-use flow_plugin_sdk::{get, serve, ActRequest, FetchRequest, Item, Plugin};
+use flow_connector_sdk::{get, serve, ActRequest, FetchRequest, Item, Connector};
 use serde_json::{json, Map, Value};
 
 struct GitHub;
@@ -234,7 +234,7 @@ fn text_arg(args: &Value, key: &str) -> Option<String> {
     }
 }
 
-impl Plugin for GitHub {
+impl Connector for GitHub {
     fn fetch(&self, req: FetchRequest) -> Result<Vec<Item>> {
         let c = Client::new(&req.config)?;
         match req.source.as_str() {

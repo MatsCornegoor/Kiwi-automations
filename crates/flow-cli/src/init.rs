@@ -27,7 +27,7 @@ If nothing is worth changing, change nothing and say so.
 
 pub const EXAMPLE_GITHUB: &str = r#"---
 # Fix GitHub issues labelled `claude` in the matching project.
-# Needs [plugins.github] in flow.toml (or `gh auth login`) and projects with `repo = "owner/name"`.
+# Needs [connectors.github] in flow.toml (or `gh auth login`) and projects with `repo = "owner/name"`.
 description: Draft fixes for issues labelled claude
 trigger:
   source: github.issues
@@ -70,8 +70,8 @@ pub fn run(config_dir: &Path, force: bool) -> Result<()> {
     let paths = cfg.paths(config_dir.to_path_buf());
     paths.ensure()?;
     for b in builtin::BUILTINS {
-        let written = builtin::install(b, &paths.plugins_dir(), force)?;
-        println!("{}  plugin {}", if written { "installed" } else { "kept     " }, b.id);
+        let written = builtin::install(b, &paths.connectors_dir(), force)?;
+        println!("{}  connector {}", if written { "installed" } else { "kept     " }, b.id);
     }
     for (name, text) in [("example-daily.md", EXAMPLE_AUTOMATION), ("example-github.md", EXAMPLE_GITHUB)] {
         let p = paths.automations_dir().join(name);

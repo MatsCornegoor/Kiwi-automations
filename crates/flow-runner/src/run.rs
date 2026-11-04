@@ -8,9 +8,9 @@ use chrono::Local;
 use flow_core::automation::{ActionSpec, Cleanup, IsolationMode, SessionMode};
 use flow_core::db::{new_run_id, Run, RunStatus};
 use flow_core::paths::canonical;
-use flow_core::plugin::Registry;
+use flow_core::connector::Registry;
 use flow_core::{template, Automation, Db, FlowConfig, Paths};
-use flow_plugin_sdk::{Item, RunInfo};
+use flow_connector_sdk::{Item, RunInfo};
 use serde_json::{json, Map, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -30,7 +30,7 @@ impl Env {
         let cfg = FlowConfig::load(&config_dir)?;
         let paths = cfg.paths(config_dir);
         paths.ensure()?;
-        let registry = Registry::load(&paths.plugins_dir());
+        let registry = Registry::load(&paths.connectors_dir());
         Ok(Self { paths, cfg, registry })
     }
 
@@ -270,8 +270,8 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
     db.update_run(run)?;
 
     // 3. isolation spec (needed for strict setup scripts too)
-    let mut plugin_ids = a.plugins();
-    plugin_ids.retain(|p| env.registry.get(p).is_some() || a.meta.uses.contains(p));
+    let mut connector_ids = a.connectors();
+    connector_ids.retain(|p| env.registry.get(p).is_some() || a.meta.uses.contains(p));
     let mut domains: Vec<String> = a.meta.claude.allowed_domains.clone();
     domains.extend(project.allowed_domains.iter().cloned());
     for id in &a.meta.uses {
@@ -333,7 +333,7 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
 
     // 5. skills
     let mut excludes = vec![];
-    for id in &plugin_ids {
+    for id in &connector_ids {
         let Some(p) = env.registry.get(id) else { continue };
         for skill in &p.manifest.provides.skills {
             let src = p.skill_dir(skill);
@@ -454,7 +454,7 @@ fn humanize(d: Duration) -> String {
     format!("{}m", d.as_secs() / 60)
 }
 
-/// Merge the MCP configs of used plugins into the run's mcp.json. Returns
+/// Merge the MCP configs of used connectors into the run's mcp.json. Returns
 /// the file, the server names and the hosts of HTTP servers.
 fn write_mcp(env: &Env, a: &Automation, run_dir: &Path) -> Result<(Option<PathBuf>, Vec<String>, Vec<String>)> {
     let mut servers = Map::new();
@@ -463,7 +463,7 @@ fn write_mcp(env: &Env, a: &Automation, run_dir: &Path) -> Result<(Option<PathBu
         let Some(file) = p.mcp_file() else { continue };
         let text = std::fs::read_to_string(&file)?;
         let text = if text.contains("{{") {
-            let config = env.cfg.plugin_config(id)?;
+            let config = env.cfg.connector_config(id)?;
             template::render(&text, &json!({ "config": config }))?
         } else {
             text
@@ -543,16 +543,16 @@ fn run_actions(env: &Env, req: &RunRequest, run: &Run, specs: &[ActionSpec], log
     let ctx = context(env, req, run);
     for spec in specs {
         let res = (|| -> Result<Value> {
-            let plugin = env.registry.require(&spec.plugin)?;
+            let connector = env.registry.require(&spec.connector)?;
             let args = template::render_value(&spec.args, &ctx)?;
-            let config = env.cfg.plugin_config(&spec.plugin)?;
-            plugin.act(&spec.action, req.item.clone(), run_info(env, req, run), args, config)
+            let config = env.cfg.connector_config(&spec.connector)?;
+            connector.act(&spec.action, req.item.clone(), run_info(env, req, run), args, config)
         })();
         match res {
-            Ok(v) => log.line(format!("action {}.{} ok {}", spec.plugin, spec.action, if v.is_null() { String::new() } else { v.to_string() })),
+            Ok(v) => log.line(format!("action {}.{} ok {}", spec.connector, spec.action, if v.is_null() { String::new() } else { v.to_string() })),
             Err(e) => {
-                log.line(format!("action {}.{} failed: {e:#}", spec.plugin, spec.action));
-                errors.push(format!("{}.{}: {e:#}", spec.plugin, spec.action));
+                log.line(format!("action {}.{} failed: {e:#}", spec.connector, spec.action));
+                errors.push(format!("{}.{}: {e:#}", spec.connector, spec.action));
             }
         }
     }

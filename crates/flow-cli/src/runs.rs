@@ -185,13 +185,13 @@ pub fn rerun(config_dir: &Path, id: &str, here: bool) -> Result<()> {
         bail!("run {} was a missed schedule; use `flow automations run {}`", prev.id, prev.automation);
     }
     if !here {
-        if let Ok(v) = flowd::request(&env.paths.socket(), &flowd::Request::Rerun { run: prev.id.clone() }) {
+        if let Ok(v) = flow_engine::request(&env.paths.socket(), &flow_engine::Request::Rerun { run: prev.id.clone() }) {
             for id in v["runs"].as_array().cloned().unwrap_or_default() {
                 println!("queued {} (follow with `flow logs -f {}`)", id.as_str().unwrap_or("?"), id.as_str().unwrap_or("?"));
             }
             return Ok(());
         }
-        eprintln!("flowd is not running; running here");
+        eprintln!("flow is not running; running here");
     }
     let req = flow_runner::run::rerun_request(&env, &prev)?;
     let run = flow_runner::prepare(&env, &req)?;
@@ -219,7 +219,7 @@ pub fn open(config_dir: &Path, id: &str, orca: bool) -> Result<()> {
         std::process::Command::new("orca").args(["repo", "add", "--path", wt]).status().context("running `orca` (is Orca installed?)")?
     } else {
         let cmd = env.cfg.open_command.clone().unwrap_or_else(|| {
-            if flow_core::plugin::which("code").is_some() {
+            if flow_core::connector::which("code").is_some() {
                 "code".into()
             } else if cfg!(target_os = "macos") {
                 "open".into()

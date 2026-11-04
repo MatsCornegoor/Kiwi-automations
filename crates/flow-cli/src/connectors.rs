@@ -2,23 +2,23 @@ use anyhow::{bail, Context, Result};
 use clap::Subcommand;
 use flow_core::builtin;
 use flow_core::config::is_valid_name;
-use flow_core::plugin::{Plugin, Registry};
+use flow_core::connector::{Connector, Registry};
 use flow_runner::Env;
 use std::path::Path;
 use std::process::Command;
 
 #[derive(Subcommand)]
 pub enum Cmd {
-    /// Installed plugins and what they provide.
+    /// Installed connectors and what they provide.
     List,
-    /// Install a plugin from a local folder or `git+<url>`.
+    /// Install a connector from a local folder or `git+<url>`.
     Add {
         source: String,
-        /// Don't run `cargo build --release` for Rust plugins.
+        /// Don't run `cargo build --release` for Rust connectors.
         #[arg(long)]
         no_build: bool,
     },
-    /// Copy a plugin (with source for built-ins) under a new id you can edit.
+    /// Copy a connector (with source for built-ins) under a new id you can edit.
     Fork {
         id: String,
         new_id: String,
@@ -48,14 +48,14 @@ pub enum Cmd {
 
 pub fn run(config_dir: &Path, cmd: Cmd) -> Result<()> {
     let env = Env::load(config_dir.to_path_buf())?;
-    let dir = env.paths.plugins_dir();
+    let dir = env.paths.connectors_dir();
     match cmd {
         Cmd::List => {
             let reg = Registry::load(&dir);
-            if reg.plugins.is_empty() {
-                println!("no plugins in {} (run `flow init`)", dir.display());
+            if reg.connectors.is_empty() {
+                println!("no connectors in {} (run `flow init`)", dir.display());
             }
-            for p in &reg.plugins {
+            for p in &reg.connectors {
                 let m = &p.manifest;
                 let status = match p.command_path() {
                     Ok(_) => match p.ping() {
@@ -95,18 +95,18 @@ pub fn run(config_dir: &Path, cmd: Cmd) -> Result<()> {
                 let _ = std::fs::remove_dir_all(tmp.join(".git"));
             } else {
                 let src = flow_core::paths::expand(&source);
-                if !src.join("plugin.toml").exists() {
-                    bail!("{} has no plugin.toml", src.display());
+                if !src.join("connector.toml").exists() {
+                    bail!("{} has no connector.toml", src.display());
                 }
                 copy_dir(&src, &tmp)?;
             }
-            let p = Plugin::load(&tmp).inspect_err(|_| {
+            let p = Connector::load(&tmp).inspect_err(|_| {
                 let _ = std::fs::remove_dir_all(&tmp);
             })?;
             let dest = dir.join(p.id());
             if dest.exists() {
                 let _ = std::fs::remove_dir_all(&tmp);
-                bail!("plugin `{}` is already installed (remove it first)", p.id());
+                bail!("connector `{}` is already installed (remove it first)", p.id());
             }
             std::fs::rename(&tmp, &dest)?;
             if !no_build {
@@ -130,14 +130,14 @@ pub fn run(config_dir: &Path, cmd: Cmd) -> Result<()> {
                 let reg = Registry::load(&dir);
                 let p = reg.require(&id)?;
                 copy_dir(&p.dir, &dest)?;
-                let manifest = std::fs::read_to_string(dest.join("plugin.toml"))?;
-                std::fs::write(dest.join("plugin.toml"), builtin::rename_manifest(&manifest, &new_id, &p.manifest.command))?;
+                let manifest = std::fs::read_to_string(dest.join("connector.toml"))?;
+                std::fs::write(dest.join("connector.toml"), builtin::rename_manifest(&manifest, &new_id, &p.manifest.command))?;
                 println!("forked {id} → {}", dest.display());
             }
             if !no_build {
                 build(&dest)?;
             }
-            Plugin::load(&dest)?;
+            Connector::load(&dest)?;
             println!("edit {}/src and rebuild with `cargo build --release` there", dest.display());
             println!("use it in automations as `{new_id}.<source>` / `{new_id}.<action>`");
             Ok(())
@@ -152,7 +152,7 @@ pub fn run(config_dir: &Path, cmd: Cmd) -> Result<()> {
         Cmd::Test { id, source, query } => {
             let p = env.registry.require(&id)?;
             let q: serde_json::Value = serde_json::from_str(&query).context("--query must be JSON")?;
-            let items = p.fetch(&source, &q, env.cfg.plugin_config(&id)?)?;
+            let items = p.fetch(&source, &q, env.cfg.connector_config(&id)?)?;
             println!("{}", serde_json::to_string_pretty(&items)?);
             eprintln!("{} item(s)", items.len());
             Ok(())
@@ -161,12 +161,12 @@ pub fn run(config_dir: &Path, cmd: Cmd) -> Result<()> {
             let p = env.registry.require(&id)?;
             let args: serde_json::Value = serde_json::from_str(&args).context("--args must be JSON")?;
             let item = item
-                .map(|s| -> Result<flow_plugin_sdk::Item> {
+                .map(|s| -> Result<flow_connector_sdk::Item> {
                     let fields: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&s).context("--item must be a JSON object")?;
-                    Ok(flow_plugin_sdk::Item { id: "manual".into(), rev: String::new(), fields })
+                    Ok(flow_connector_sdk::Item { id: "manual".into(), rev: String::new(), fields })
                 })
                 .transpose()?;
-            let r = p.act(&action, item, Default::default(), args, env.cfg.plugin_config(&id)?)?;
+            let r = p.act(&action, item, Default::default(), args, env.cfg.connector_config(&id)?)?;
             println!("{}", serde_json::to_string_pretty(&r)?);
             Ok(())
         }

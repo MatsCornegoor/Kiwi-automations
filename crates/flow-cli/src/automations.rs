@@ -27,7 +27,7 @@ pub enum Cmd {
         /// Only this project.
         #[arg(long)]
         project: Option<String>,
-        /// Only this item id (from `flow plugin test`).
+        /// Only this item id (from `flow connector test`).
         #[arg(long)]
         item: Option<String>,
         /// Run every fetched item, including ones already seen.
@@ -61,7 +61,7 @@ pub struct CreateArgs {
     /// The prompt (markdown body).
     #[arg(long)]
     prompt: String,
-    /// `<plugin>.<source>`, e.g. github.issues.
+    /// `<connector>.<source>`, e.g. github.issues.
     #[arg(long)]
     source: Option<String>,
     /// Source query as JSON, e.g. '{"label":"claude"}'.
@@ -79,7 +79,7 @@ pub struct CreateArgs {
     /// Route items to a project by template, e.g. "{{ item.repo }}".
     #[arg(long)]
     route: Option<String>,
-    /// Plugins whose skills and MCP servers are attached (repeatable).
+    /// Connectors whose skills and MCP servers are attached (repeatable).
     #[arg(long = "uses")]
     uses: Vec<String>,
     /// Skill to use, e.g. github:fix-issue.
@@ -115,7 +115,7 @@ pub fn run(config_dir: &Path, cmd: Cmd) -> Result<()> {
                     "{} {:<28} {:<40} {}",
                     if a.meta.enabled { "●" } else { "○" },
                     a.name,
-                    flowd::describe_trigger(a),
+                    flow_engine::describe_trigger(a),
                     last.first()
                         .map(|r| format!("last: {} {}", r.status.as_str(), r.created_at.format("%m-%d %H:%M")))
                         .unwrap_or_default()
@@ -131,13 +131,13 @@ pub fn run(config_dir: &Path, cmd: Cmd) -> Result<()> {
             println!("name:      {}", a.name);
             println!("file:      {}", a.path.display());
             println!("enabled:   {}", a.meta.enabled);
-            println!("trigger:   {}", flowd::describe_trigger(&a));
+            println!("trigger:   {}", flow_engine::describe_trigger(&a));
             if let Some(s) = a.schedule() {
                 println!("schedule:  {} (next: {})", s.describe(), s.next_after(chrono::Local::now()).map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or("-".into()));
             }
             let projects = a.target_projects(&env.cfg, &serde_json::json!({ "item": {} })).unwrap_or_default();
             println!("projects:  {}", if a.meta.route.is_some() { format!("routed by {}", a.meta.route.as_deref().unwrap()) } else { projects.join(", ") });
-            println!("plugins:   {}", a.plugins().join(", "));
+            println!("connectors:   {}", a.connectors().join(", "));
             if let Some(s) = &a.meta.skill {
                 println!("skill:     {s}");
             }
@@ -175,9 +175,9 @@ pub fn run(config_dir: &Path, cmd: Cmd) -> Result<()> {
         Cmd::Run { name, project, item, all, dry_run, daemon } => {
             let a = automation::find(&dir, &name)?;
             if daemon {
-                let v = flowd::request(
+                let v = flow_engine::request(
                     &env.paths.socket(),
-                    &flowd::Request::Trigger { automation: a.name.clone(), project, item, all },
+                    &flow_engine::Request::Trigger { automation: a.name.clone(), project, item, all },
                 )?;
                 let ids = v["runs"].as_array().cloned().unwrap_or_default();
                 if ids.is_empty() {
@@ -192,7 +192,7 @@ pub fn run(config_dir: &Path, cmd: Cmd) -> Result<()> {
             if dry_run {
                 // Fetch without recording anything.
                 let items = if a.source().is_some() { flow_runner::trigger::fetch(&env, &a)? } else { vec![] };
-                let items: Vec<Option<flow_plugin_sdk::Item>> =
+                let items: Vec<Option<flow_connector_sdk::Item>> =
                     if a.source().is_some() { items.into_iter().map(Some).collect() } else { vec![None] };
                 let mut n = 0;
                 for it in items {
@@ -328,7 +328,7 @@ fn create(env: &Env, dir: &Path, a: CreateArgs) -> Result<()> {
     let text = format!("---\n{}---\n{}\n", serde_yaml::to_string(&m)?, a.prompt.trim());
     // Validate before writing.
     let parsed = Automation::parse(&path, &text)?;
-    for p in parsed.plugins() {
+    for p in parsed.connectors() {
         env.registry.require(&p)?;
     }
     std::fs::write(&path, text)?;

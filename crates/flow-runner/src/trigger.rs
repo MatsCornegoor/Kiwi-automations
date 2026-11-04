@@ -1,4 +1,4 @@
-//! Turning automations into run requests: fetch from the source plugin,
+//! Turning automations into run requests: fetch from the source connector,
 //! dedupe, fan out over projects.
 
 use crate::run::{Env, RunRequest};
@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use flow_core::automation::Retrigger;
 use flow_core::db::Seen;
 use flow_core::{Automation, Db};
-use flow_plugin_sdk::Item;
+use flow_connector_sdk::Item;
 use serde_json::json;
 
 #[derive(Debug, Default, Clone)]
@@ -23,10 +23,10 @@ pub struct CollectOpts {
 
 /// Fetch items for a source-driven automation.
 pub fn fetch(env: &Env, a: &Automation) -> Result<Vec<Item>> {
-    let Some((plugin_id, source)) = a.source() else { return Ok(vec![]) };
-    let plugin = env.registry.require(plugin_id)?;
-    let config = env.cfg.plugin_config(plugin_id)?;
-    plugin.fetch(source, &a.meta.trigger.query, config).with_context(|| format!("fetching {plugin_id}.{source}"))
+    let Some((connector_id, source)) = a.source() else { return Ok(vec![]) };
+    let connector = env.registry.require(connector_id)?;
+    let config = env.cfg.connector_config(connector_id)?;
+    connector.fetch(source, &a.meta.trigger.query, config).with_context(|| format!("fetching {connector_id}.{source}"))
 }
 
 /// Decide which items are new, then build one request per item × project.

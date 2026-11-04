@@ -41,10 +41,10 @@ pub struct Meta {
     pub missed_run_grace: Option<String>,
     #[serde(default)]
     pub session: SessionMode,
-    /// Plugins whose skills and MCP servers are attached to the run.
+    /// Connectors whose skills and MCP servers are attached to the run.
     #[serde(default)]
     pub uses: Vec<String>,
-    /// `plugin:skill` or a skill name already available to Claude.
+    /// `connector:skill` or a skill name already available to Claude.
     #[serde(default)]
     pub skill: Option<String>,
     #[serde(default)]
@@ -74,7 +74,7 @@ fn yes() -> bool {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Trigger {
-    /// `<plugin>.<source>`; omit for a pure schedule.
+    /// `<connector>.<source>`; omit for a pure schedule.
     #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
@@ -175,7 +175,7 @@ pub const DEFAULT_ALLOWED_TOOLS: &[&str] = &[
 /// A post-run action, e.g. `github.comment: "Done"`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActionSpec {
-    pub plugin: String,
+    pub connector: String,
     pub action: String,
     pub args: Value,
 }
@@ -188,9 +188,9 @@ impl ActionSpec {
                 bail!("each action must have exactly one key like `github.comment`");
             }
             let (key, args) = entry.iter().next().unwrap();
-            let (plugin, action) =
-                key.split_once('.').with_context(|| format!("action `{key}` must look like `<plugin>.<action>`"))?;
-            out.push(ActionSpec { plugin: plugin.into(), action: action.into(), args: args.clone() });
+            let (connector, action) =
+                key.split_once('.').with_context(|| format!("action `{key}` must look like `<connector>.<action>`"))?;
+            out.push(ActionSpec { connector: connector.into(), action: action.into(), args: args.clone() });
         }
         Ok(out)
     }
@@ -232,7 +232,7 @@ impl Automation {
         let t = &self.meta.trigger;
         if let Some(src) = &t.source {
             if !src.contains('.') {
-                bail!("trigger.source must look like `<plugin>.<source>`, got `{src}`");
+                bail!("trigger.source must look like `<connector>.<source>`, got `{src}`");
             }
         }
         if t.poll.is_some() && t.schedule.is_some() {
@@ -264,7 +264,7 @@ impl Automation {
         Ok(())
     }
 
-    /// The source plugin id and source name, if this is a data-driven automation.
+    /// The source connector id and source name, if this is a data-driven automation.
     pub fn source(&self) -> Option<(&str, &str)> {
         self.meta.trigger.source.as_deref().and_then(|s| s.split_once('.'))
     }
@@ -303,8 +303,8 @@ impl Automation {
         ActionSpec::parse_list(&self.meta.on_failure).context("on_failure")
     }
 
-    /// Plugins this automation depends on (source, uses, skill, actions).
-    pub fn plugins(&self) -> Vec<String> {
+    /// Connectors this automation depends on (source, uses, skill, actions).
+    pub fn connectors(&self) -> Vec<String> {
         let mut out: Vec<String> = self.meta.uses.clone();
         if let Some((p, _)) = self.source() {
             out.push(p.to_string());
@@ -313,7 +313,7 @@ impl Automation {
             out.push(p.to_string());
         }
         for a in self.on_success().unwrap_or_default().into_iter().chain(self.on_failure().unwrap_or_default()) {
-            out.push(a.plugin);
+            out.push(a.connector);
         }
         out.sort();
         out.dedup();
@@ -455,9 +455,9 @@ Fix {{item.title}}.
         assert_eq!(a.prompt.trim(), "Fix {{item.title}}.");
         assert_eq!(a.meta.trigger.query["label"], "claude");
         let acts = a.on_success().unwrap();
-        assert_eq!(acts[0].plugin, "github");
+        assert_eq!(acts[0].connector, "github");
         assert_eq!(acts[0].action, "comment");
-        assert_eq!(a.plugins(), vec!["github".to_string()]);
+        assert_eq!(a.connectors(), vec!["github".to_string()]);
         assert!(matches!(a.schedule(), Some(Schedule::Every(_))));
         assert_eq!(a.grace(), Some(chrono::Duration::hours(2)));
     }

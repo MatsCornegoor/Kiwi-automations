@@ -1,7 +1,7 @@
-//! Built-in plugins, embedded so `flow init` can install them without the
+//! Built-in connectors, embedded so `flow init` can install them without the
 //! source repository. Their executables (`flow-github`, ...) are installed
 //! next to `flow` by `cargo install`; the source is embedded too so
-//! `flow plugin fork` can create an editable copy.
+//! `flow connector fork` can create an editable copy.
 
 use anyhow::{Context, Result};
 use std::path::Path;
@@ -19,17 +19,17 @@ pub struct Builtin {
 }
 
 macro_rules! f {
-    ($plugin:literal, $path:literal) => {
+    ($connector:literal, $path:literal) => {
         BuiltinFile {
             path: $path,
-            contents: include_str!(concat!("../../../plugins/", $plugin, "/", $path)),
+            contents: include_str!(concat!("../../../connectors/", $connector, "/", $path)),
             source_only: false,
         }
     };
-    ($plugin:literal, $path:literal, source) => {
+    ($connector:literal, $path:literal, source) => {
         BuiltinFile {
             path: $path,
-            contents: include_str!(concat!("../../../plugins/", $plugin, "/", $path)),
+            contents: include_str!(concat!("../../../connectors/", $connector, "/", $path)),
             source_only: true,
         }
     };
@@ -39,7 +39,7 @@ pub const BUILTINS: &[Builtin] = &[
     Builtin {
         id: "github",
         files: &[
-            f!("github", "plugin.toml"),
+            f!("github", "connector.toml"),
             f!("github", "mcp.json"),
             f!("github", "skills/fix-issue/SKILL.md"),
             f!("github", "skills/review-pr/SKILL.md"),
@@ -49,7 +49,7 @@ pub const BUILTINS: &[Builtin] = &[
     Builtin {
         id: "todoist",
         files: &[
-            f!("todoist", "plugin.toml"),
+            f!("todoist", "connector.toml"),
             f!("todoist", "skills/do-task/SKILL.md"),
             f!("todoist", "src/main.rs", source),
         ],
@@ -57,16 +57,16 @@ pub const BUILTINS: &[Builtin] = &[
 ];
 
 /// The SDK source path at build time, used by forks to depend on the SDK.
-pub const SDK_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../flow-plugin-sdk");
+pub const SDK_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../flow-connector-sdk");
 
 pub fn get(id: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|b| b.id == id)
 }
 
-/// Write a built-in plugin's runtime files (manifest, skills, MCP config).
+/// Write a built-in connector's runtime files (manifest, skills, MCP config).
 /// Existing files are left alone unless `overwrite` is set.
-pub fn install(b: &Builtin, plugins_dir: &Path, overwrite: bool) -> Result<bool> {
-    let dir = plugins_dir.join(b.id);
+pub fn install(b: &Builtin, connectors_dir: &Path, overwrite: bool) -> Result<bool> {
+    let dir = connectors_dir.join(b.id);
     if dir.exists() && !overwrite {
         return Ok(false);
     }
@@ -94,14 +94,14 @@ pub fn write_fork(b: &Builtin, dest: &Path, new_id: &str) -> Result<String> {
         let p = dest.join(f.path);
         std::fs::create_dir_all(p.parent().unwrap())?;
         let mut contents = f.contents.to_string();
-        if f.path == "plugin.toml" {
+        if f.path == "connector.toml" {
             contents = rename_manifest(&contents, new_id, &format!("target/release/{bin}"));
         }
         std::fs::write(&p, contents)?;
     }
     let cargo = format!(
         "[package]\nname = \"{bin}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[[bin]]\nname = \"{bin}\"\npath = \"src/main.rs\"\n\n\
-         [dependencies]\nanyhow = \"1\"\nserde_json = \"1\"\nflow-plugin-sdk = {{ path = \"{sdk}\" }}\n{deps}\n\
+         [dependencies]\nanyhow = \"1\"\nserde_json = \"1\"\nflow-connector-sdk = {{ path = \"{sdk}\" }}\n{deps}\n\
          # Standalone crate, not part of any parent workspace.\n[workspace]\n",
         sdk = SDK_PATH,
         deps = deps(b.id),
@@ -130,7 +130,7 @@ pub fn rename_manifest(text: &str, new_id: &str, command: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugin::Registry;
+    use crate::connector::Registry;
 
     #[test]
     fn builtins_install_and_parse() {
@@ -141,7 +141,7 @@ mod tests {
         }
         let reg = Registry::load(dir.path());
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
-        assert_eq!(reg.plugins.len(), 2);
+        assert_eq!(reg.connectors.len(), 2);
         let gh = reg.require("github").unwrap();
         for s in &gh.manifest.provides.skills {
             assert!(gh.skill_dir(s).join("SKILL.md").exists());
@@ -154,10 +154,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bin = write_fork(get("github").unwrap(), dir.path(), "my-github").unwrap();
         assert_eq!(bin, "flow-my-github");
-        let p = crate::plugin::Plugin::load(dir.path()).unwrap();
+        let p = crate::connector::Connector::load(dir.path()).unwrap();
         assert_eq!(p.id(), "my-github");
         assert_eq!(p.manifest.command, "target/release/flow-my-github");
         assert!(dir.path().join("src/main.rs").exists());
-        assert!(std::fs::read_to_string(dir.path().join("Cargo.toml")).unwrap().contains("flow-plugin-sdk"));
+        assert!(std::fs::read_to_string(dir.path().join("Cargo.toml")).unwrap().contains("flow-connector-sdk"));
     }
 }

@@ -3,154 +3,48 @@
 use anyhow::{bail, Context, Result};
 use flow_core::automation;
 use flow_core::db::RunFilter;
-use flow_core::plugin::which;
+use flow_core::connector::which;
 use flow_runner::Env;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-
-const LABEL: &str = "dev.flow.flowd";
-
-fn flowd_bin() -> Result<PathBuf> {
-    let exe = std::env::current_exe()?;
-    let sibling = exe.parent().map(|d| d.join("flowd"));
-    if let Some(s) = sibling.filter(|p| p.is_file()) {
-        return Ok(s);
-    }
-    which("flowd").context("`flowd` not found next to `flow` or on PATH (cargo install --path crates/flowd)")
-}
-
-fn plist_path() -> PathBuf {
-    flow_core::paths::home().join(format!("Library/LaunchAgents/{LABEL}.plist"))
-}
-
-fn systemd_path() -> PathBuf {
-    flow_core::paths::home().join(".config/systemd/user/flowd.service")
-}
-
-fn xml(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-}
-
-pub fn plist(flowd: &Path, config_dir: &Path, log: &Path, path_env: &str) -> String {
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>{LABEL}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>{}</string>
-    <string>--config-dir</string>
-    <string>{}</string>
-  </array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>ThrottleInterval</key><integer>30</integer>
-  <key>StandardOutPath</key><string>{}</string>
-  <key>StandardErrorPath</key><string>{}</string>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PATH</key><string>{}</string>
-  </dict>
-</dict>
-</plist>
-"#,
-        xml(&flowd.to_string_lossy()),
-        xml(&config_dir.to_string_lossy()),
-        xml(&log.to_string_lossy()),
-        xml(&log.to_string_lossy()),
-        xml(path_env)
-    )
-}
-
-fn uid() -> Result<String> {
-    let out = Command::new("id").arg("-u").output()?;
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
+use flow_engine::login;
 
 pub fn install(config_dir: &Path) -> Result<()> {
     let env = Env::load(config_dir.to_path_buf())?;
-    let flowd = flowd_bin()?;
-    let log = env.paths.logs_dir().join("flowd.log");
-    let path_env = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
-    if cfg!(target_os = "macos") {
-        let p = plist_path();
-        std::fs::create_dir_all(p.parent().unwrap())?;
-        std::fs::write(&p, plist(&flowd, config_dir, &log, &path_env))?;
-        let domain = format!("gui/{}", uid()?);
-        let _ = Command::new("launchctl").args(["bootout", &format!("{domain}/{LABEL}")]).output();
-        let out = Command::new("launchctl").args(["bootstrap", &domain]).arg(&p).output()?;
-        if !out.status.success() {
-            bail!("launchctl bootstrap failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    let log = env.paths.logs_dir().join("flow.log");
+    let (program, args, what) = match login::find_app() {
+        Some(app) => (app, vec!["--background".to_string()], "the Flow app (menu bar)"),
+        None => {
+            let exe = std::env::current_exe()?;
+            (
+                exe,
+                vec!["--config-dir".into(), config_dir.to_string_lossy().into_owned(), "up".into(), "--no-check".into()],
+                "headless `flow up` (no Flow app found)",
+            )
         }
-        println!("installed {} (runs while you are logged in)", p.display());
-    } else {
-        let p = systemd_path();
-        std::fs::create_dir_all(p.parent().unwrap())?;
-        std::fs::write(
-            &p,
-            format!(
-                "[Unit]\nDescription=flow automation daemon\n\n[Service]\nExecStart={} --config-dir {}\nRestart=always\nRestartSec=30\nEnvironment=PATH={}\n\n[Install]\nWantedBy=default.target\n",
-                flowd.display(),
-                config_dir.display(),
-                path_env
-            ),
-        )?;
-        for args in [vec!["--user", "daemon-reload"], vec!["--user", "enable", "--now", "flowd.service"]] {
-            let ok = Command::new("systemctl").args(&args).status()?;
-            if !ok.success() {
-                bail!("systemctl {} failed", args.join(" "));
-            }
-        }
-        println!("installed {}", p.display());
-    }
-    println!("daemon log: {}", log.display());
+    };
+    let p = login::install(&program, &args, &log, true)?;
+    println!("flow now starts at login: {what}");
+    println!("  {}", p.display());
+    println!("  log: {}", log.display());
     Ok(())
 }
 
 pub fn uninstall() -> Result<()> {
-    if cfg!(target_os = "macos") {
-        let p = plist_path();
-        let _ = Command::new("launchctl").args(["bootout", &format!("gui/{}/{LABEL}", uid()?)]).output();
-        if p.exists() {
-            std::fs::remove_file(&p)?;
-        }
-        println!("removed {}", p.display());
-    } else {
-        let _ = Command::new("systemctl").args(["--user", "disable", "--now", "flowd.service"]).status();
-        let p = systemd_path();
-        if p.exists() {
-            std::fs::remove_file(&p)?;
-        }
-        println!("removed {}", p.display());
-    }
+    login::uninstall(true)?;
+    println!("flow no longer starts at login");
     Ok(())
 }
 
-pub fn ui_url(env: &Env) -> String {
-    format!("http://127.0.0.1:{}", env.cfg.ui_port)
-}
-
-fn open_url(url: &str) {
-    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let _ = Command::new(opener).arg(url).status();
-}
-
-pub fn open_ui(config_dir: &Path) -> Result<()> {
+pub fn pause(config_dir: &Path, paused: bool) -> Result<()> {
     let env = Env::load(config_dir.to_path_buf())?;
-    if !env.cfg.ui {
-        bail!("the web UI is disabled (ui = false in flow.toml)");
-    }
-    flowd::request(&env.paths.socket(), &flowd::Request::Ping).context("flowd is not running; start it with `flow up` or `flow install`")?;
-    let url = ui_url(&env);
-    println!("{url}");
-    open_url(&url);
+    flow_engine::request(&env.paths.socket(), &flow_engine::Request::Pause { paused })?;
+    println!("{}", if paused { "scheduling paused (manual runs still work)" } else { "scheduling resumed" });
     Ok(())
 }
 
-/// One command: init if needed, doctor, then the daemon + UI in the foreground.
-pub fn up(config_dir: &Path, no_check: bool, open: bool) -> Result<()> {
+/// Headless: init if needed, doctor, then the engine in the foreground.
+pub fn up(config_dir: &Path, no_check: bool) -> Result<()> {
     if !config_dir.join("flow.toml").exists() {
         crate::init::run(config_dir, false)?;
         println!();
@@ -161,24 +55,8 @@ pub fn up(config_dir: &Path, no_check: bool, open: bool) -> Result<()> {
         }
         println!();
     }
-    let env = Env::load(config_dir.to_path_buf())?;
-    if flowd::request(&env.paths.socket(), &flowd::Request::Ping).is_ok() {
-        bail!("flowd is already running (background service?) — `flow status`, or `flow uninstall` to stop it");
-    }
-    if env.cfg.ui {
-        let url = ui_url(&env);
-        println!("flow is up → {url}   (Ctrl-C to stop)\n");
-        if open {
-            let u = url.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(600));
-                open_url(&u);
-            });
-        }
-    } else {
-        println!("flow is up (UI disabled)   (Ctrl-C to stop)\n");
-    }
-    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(flowd::serve(config_dir.to_path_buf()))
+    println!("flow is up (headless) — Ctrl-C to stop\n");
+    flow_engine::serve(config_dir.to_path_buf())
 }
 
 fn fmt_time(v: &serde_json::Value) -> String {
@@ -190,17 +68,15 @@ fn fmt_time(v: &serde_json::Value) -> String {
 
 pub fn status(config_dir: &Path) -> Result<()> {
     let env = Env::load(config_dir.to_path_buf())?;
-    match flowd::request(&env.paths.socket(), &flowd::Request::Status) {
+    match flow_engine::request(&env.paths.socket(), &flow_engine::Request::Status) {
         Ok(v) => {
             println!(
-                "flowd: running (pid {}, since {}, max {} concurrent)",
+                "flow: running (pid {}, since {}, max {} concurrent){}",
                 v["pid"],
                 fmt_time(&v["started"]),
-                v["max_concurrent_runs"]
+                v["max_concurrent_runs"],
+                if v["paused"] == true { " — scheduling PAUSED" } else { "" }
             );
-            if env.cfg.ui {
-                println!("ui:    {}", ui_url(&env));
-            }
             let active = v["active"].as_array().cloned().unwrap_or_default();
             if !active.is_empty() {
                 println!("\nactive runs:");
@@ -231,7 +107,7 @@ pub fn status(config_dir: &Path) -> Result<()> {
             }
         }
         Err(_) => {
-            println!("flowd: not running (start with `flow install`, or run `flowd` in a terminal)");
+            println!("flow: not running (open the Flow app, or `flow up` for headless)");
         }
     }
     let runs = env.db()?.list_runs(&RunFilter { limit: Some(5), ..Default::default() })?;
@@ -314,8 +190,8 @@ pub fn doctor(config_dir: &Path) -> Result<()> {
         ok &= check(&format!("  {name}"), r);
     }
 
-    println!("\nplugins:");
-    for p in &env.registry.plugins {
+    println!("\nconnectors:");
+    for p in &env.registry.connectors {
         ok &= check(&format!("  {}", p.id()), p.ping().map(|v| format!("protocol {v}")));
     }
     for (d, e) in &env.registry.errors {
@@ -327,9 +203,9 @@ pub fn doctor(config_dir: &Path) -> Result<()> {
     let (all, errors) = automation::load_all(&env.paths.automations_dir());
     for a in &all {
         let mut problems = vec![];
-        for p in a.plugins() {
+        for p in a.connectors() {
             if env.registry.get(&p).is_none() {
-                problems.push(format!("plugin `{p}` not installed"));
+                problems.push(format!("connector `{p}` not installed"));
             }
         }
         if a.meta.route.is_none() {
@@ -350,8 +226,9 @@ pub fn doctor(config_dir: &Path) -> Result<()> {
     }
 
     println!();
-    let daemon = flowd::request(&env.paths.socket(), &flowd::Request::Ping).is_ok();
-    println!("{} flowd {}", if daemon { "✓" } else { "·" }, if daemon { "running" } else { "not running" });
+    let running = flow_engine::request(&env.paths.socket(), &flow_engine::Request::Ping).is_ok();
+    println!("{} engine {}", if running { "✓" } else { "·" }, if running { "running" } else { "not running" });
+    println!("{} start at login {}", if login::is_installed() { "✓" } else { "·" }, if login::is_installed() { "on" } else { "off" });
     if !ok {
         bail!("some checks failed");
     }
@@ -359,23 +236,3 @@ pub fn doctor(config_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn plist_is_valid() {
-        let text = plist(Path::new("/opt/flow/flowd"), Path::new("/Users/me/.config/flow"), Path::new("/Users/me/.flow/logs/flowd.log"), "/usr/bin:/bin&x");
-        assert!(text.contains("<string>/opt/flow/flowd</string>"));
-        assert!(text.contains("/usr/bin:/bin&amp;x"));
-        if cfg!(target_os = "macos") {
-            let dir = std::env::temp_dir().join(format!("flow-plist-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
-            let f = dir.join("t.plist");
-            std::fs::write(&f, &text).unwrap();
-            let ok = Command::new("plutil").arg("-lint").arg(&f).status().unwrap();
-            let _ = std::fs::remove_dir_all(&dir);
-            assert!(ok.success());
-        }
-    }
-}

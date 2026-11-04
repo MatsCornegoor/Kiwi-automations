@@ -1,11 +1,11 @@
-//! Core of flow: configuration, automations, schedules, plugins and state.
+//! Core of flow: configuration, automations, schedules, connectors and state.
 
 pub mod automation;
 pub mod builtin;
 pub mod config;
 pub mod db;
 pub mod paths;
-pub mod plugin;
+pub mod connector;
 pub mod schedule;
 pub mod secret;
 pub mod template;

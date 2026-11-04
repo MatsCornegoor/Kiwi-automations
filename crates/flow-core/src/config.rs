@@ -27,18 +27,13 @@ pub struct FlowConfig {
     /// Command used by `flow open` (default: `open` on macOS, `xdg-open` on Linux).
     #[serde(default)]
     pub open_command: Option<String>,
-    /// Serve the web UI from flowd (on 127.0.0.1 only).
-    #[serde(default = "yes")]
-    pub ui: bool,
-    #[serde(default = "default_ui_port")]
-    pub ui_port: u16,
     #[serde(default)]
     pub isolation: IsolationConfig,
     #[serde(default)]
     pub projects: BTreeMap<String, ProjectConfig>,
-    /// Per-plugin configuration, passed to the plugin as `config`.
+    /// Per-connector configuration, passed to the connector as `config`.
     #[serde(default)]
-    pub plugins: BTreeMap<String, toml::Table>,
+    pub connectors: BTreeMap<String, toml::Table>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,9 +106,6 @@ fn default_root() -> String {
 fn default_concurrency() -> usize {
     2
 }
-fn default_ui_port() -> u16 {
-    std::env::var("FLOW_UI_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(7878)
-}
 fn default_base() -> String {
     "main".into()
 }
@@ -145,12 +137,10 @@ pub const DEFAULT_CONFIG: &str = r#"# flow configuration — see PLAN.md
 # root = "~/.flow"                        # the only folder Claude can touch
 max_concurrent_runs = 2
 notify = true
-ui = true                                 # web UI at http://127.0.0.1:<ui_port>
-ui_port = 7878
 # claude_token = "keychain:flow-claude"   # from `claude setup-token`
 
 [isolation]
-# Network domains sandboxed commands may reach (plugins add their own).
+# Network domains sandboxed commands may reach (connectors add their own).
 allowed_domains = ["registry.npmjs.org", "crates.io", "static.crates.io", "index.crates.io"]
 
 # [projects.webshop]
@@ -159,10 +149,10 @@ allowed_domains = ["registry.npmjs.org", "crates.io", "static.crates.io", "index
 # base = "main"
 # setup = "pnpm install --frozen-lockfile"
 
-# [plugins.github]
+# [connectors.github]
 # token = "cmd:gh auth token"                # or keychain:flow-github
 
-# [plugins.todoist]
+# [connectors.todoist]
 # token = "keychain:flow-todoist"
 "#;
 
@@ -209,9 +199,9 @@ impl FlowConfig {
         self.projects.get(name).with_context(|| format!("unknown project `{name}`"))
     }
 
-    /// Plugin config as JSON, with secret references resolved.
-    pub fn plugin_config(&self, plugin: &str) -> Result<serde_json::Map<String, serde_json::Value>> {
-        let table = self.plugins.get(plugin).cloned().unwrap_or_default();
+    /// Connector config as JSON, with secret references resolved.
+    pub fn connector_config(&self, connector: &str) -> Result<serde_json::Map<String, serde_json::Value>> {
+        let table = self.connectors.get(connector).cloned().unwrap_or_default();
         let mut map = match serde_json::to_value(table)? {
             serde_json::Value::Object(m) => m,
             _ => Default::default(),
@@ -248,14 +238,14 @@ mod tests {
             [projects.api]
             path = "~/code/api"
             base = "develop"
-            [plugins.github]
+            [connectors.github]
             token = "literal"
             "#,
         )
         .unwrap();
         assert_eq!(cfg.projects["webshop"].base, "main");
         assert_eq!(cfg.projects["api"].base, "develop");
-        assert_eq!(cfg.plugin_config("github").unwrap()["token"], "literal");
+        assert_eq!(cfg.connector_config("github").unwrap()["token"], "literal");
     }
 
     #[test]

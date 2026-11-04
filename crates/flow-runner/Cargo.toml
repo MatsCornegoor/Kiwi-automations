@@ -12,7 +12,7 @@ serde_json.workspace = true
 chrono.workspace = true
 tracing.workspace = true
 flow-core.workspace = true
-flow-plugin-sdk.workspace = true
+flow-connector-sdk.workspace = true
 wait-timeout = "0.2"
 
 [dev-dependencies]

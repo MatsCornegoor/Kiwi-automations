@@ -1,13 +1,14 @@
 [workspace]
 resolver = "2"
 members = [
-  "crates/flow-plugin-sdk",
+  "crates/flow-connector-sdk",
   "crates/flow-core",
   "crates/flow-runner",
-  "crates/flowd",
+  "crates/flow-engine",
+
   "crates/flow-cli",
-  "plugins/github",
-  "plugins/todoist",
+  "connectors/github",
+  "connectors/todoist",
 ]
 
 [workspace.package]
@@ -25,6 +26,6 @@ chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ureq = { version = "2", features = ["json"] }
-flow-plugin-sdk = { path = "crates/flow-plugin-sdk" }
+flow-connector-sdk = { path = "crates/flow-connector-sdk" }
 flow-core = { path = "crates/flow-core" }
 flow-runner = { path = "crates/flow-runner" }

@@ -1,8 +1,8 @@
-//! Plugin discovery, manifests and the stdio JSON protocol host side.
+//! Connector discovery, manifests and the stdio JSON protocol host side.
 
 use crate::config::is_valid_name;
 use anyhow::{anyhow, bail, Context, Result};
-use flow_plugin_sdk::{ActRequest, FetchRequest, Item, Request, Response, RunInfo, PROTOCOL_VERSION};
+use flow_connector_sdk::{ActRequest, FetchRequest, Item, Request, Response, RunInfo, PROTOCOL_VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::io::{Read, Write};
@@ -22,7 +22,7 @@ pub struct Manifest {
     /// Protocol version floor.
     #[serde(default = "default_sdk")]
     pub sdk: String,
-    /// Executable: relative to the plugin dir, or a bare name looked up next to
+    /// Executable: relative to the connector dir, or a bare name looked up next to
     /// the flow binary and on PATH.
     pub command: String,
     #[serde(default)]
@@ -45,7 +45,7 @@ pub struct Provides {
     pub actions: Vec<String>,
     #[serde(default)]
     pub skills: Vec<String>,
-    /// The plugin ships an `mcp.json` with MCP servers for Claude.
+    /// The connector ships an `mcp.json` with MCP servers for Claude.
     #[serde(default)]
     pub mcp: bool,
 }
@@ -68,22 +68,22 @@ fn default_timeout() -> u64 {
 }
 
 #[derive(Debug, Clone)]
-pub struct Plugin {
+pub struct Connector {
     pub dir: PathBuf,
     pub manifest: Manifest,
 }
 
-impl Plugin {
+impl Connector {
     pub fn load(dir: &Path) -> Result<Self> {
-        let file = dir.join("plugin.toml");
+        let file = dir.join("connector.toml");
         let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
         let manifest: Manifest = toml::from_str(&text).with_context(|| format!("parsing {}", file.display()))?;
         if !is_valid_name(&manifest.id) {
-            bail!("plugin id `{}` may only contain letters, digits, `-` and `_`", manifest.id);
+            bail!("connector id `{}` may only contain letters, digits, `-` and `_`", manifest.id);
         }
         let sdk: u32 = manifest.sdk.parse().map_err(|_| anyhow!("invalid sdk version `{}`", manifest.sdk))?;
         if sdk > PROTOCOL_VERSION {
-            bail!("plugin `{}` needs protocol {sdk}, this flow speaks {PROTOCOL_VERSION}", manifest.id);
+            bail!("connector `{}` needs protocol {sdk}, this flow speaks {PROTOCOL_VERSION}", manifest.id);
         }
         Ok(Self { dir: dir.to_path_buf(), manifest })
     }
@@ -109,7 +109,7 @@ impl Plugin {
             return Ok(local);
         }
         if cmd.contains('/') {
-            bail!("plugin `{}`: command `{}` not found (build it first?)", self.id(), local.display());
+            bail!("connector `{}`: command `{}` not found (build it first?)", self.id(), local.display());
         }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
@@ -122,7 +122,7 @@ impl Plugin {
         if let Some(found) = which(cmd) {
             return Ok(found);
         }
-        bail!("plugin `{}`: command `{cmd}` not found next to flow or on PATH", self.id())
+        bail!("connector `{}`: command `{cmd}` not found next to flow or on PATH", self.id())
     }
 
     fn call(&self, req: &Request) -> Result<Response> {
@@ -130,19 +130,19 @@ impl Plugin {
         let mut child = Command::new(&exe)
             .args(&self.manifest.args)
             .current_dir(&self.dir)
-            .env("FLOW_PLUGIN_DIR", &self.dir)
+            .env("FLOW_CONNECTOR_DIR", &self.dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .with_context(|| format!("starting plugin `{}` ({})", self.id(), exe.display()))?;
+            .with_context(|| format!("starting connector `{}` ({})", self.id(), exe.display()))?;
         {
-            let mut stdin = child.stdin.take().context("plugin stdin")?;
+            let mut stdin = child.stdin.take().context("connector stdin")?;
             serde_json::to_writer(&mut stdin, req)?;
             stdin.write_all(b"\n")?;
         }
-        let mut stdout = child.stdout.take().context("plugin stdout")?;
-        let mut stderr = child.stderr.take().context("plugin stderr")?;
+        let mut stdout = child.stdout.take().context("connector stdout")?;
+        let mut stderr = child.stderr.take().context("connector stderr")?;
         let out_thread = std::thread::spawn(move || {
             let mut s = String::new();
             let _ = stdout.read_to_string(&mut s);
@@ -158,26 +158,26 @@ impl Plugin {
             None => {
                 let _ = child.kill();
                 let _ = child.wait();
-                bail!("plugin `{}` timed out after {}s", self.id(), self.manifest.timeout);
+                bail!("connector `{}` timed out after {}s", self.id(), self.manifest.timeout);
             }
         };
         let out = out_thread.join().unwrap_or_default();
         let err = err_thread.join().unwrap_or_default();
         if !err.trim().is_empty() {
-            tracing::debug!(plugin = self.id(), "stderr: {}", err.trim());
+            tracing::debug!(connector = self.id(), "stderr: {}", err.trim());
         }
         let line = out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
         if line.is_empty() {
             bail!(
-                "plugin `{}` exited with {status} without a response{}",
+                "connector `{}` exited with {status} without a response{}",
                 self.id(),
                 if err.trim().is_empty() { String::new() } else { format!(": {}", err.trim()) }
             );
         }
         let resp: Response = serde_json::from_str(line)
-            .with_context(|| format!("plugin `{}` returned invalid JSON: {line}", self.id()))?;
+            .with_context(|| format!("connector `{}` returned invalid JSON: {line}", self.id()))?;
         if !resp.ok {
-            bail!("plugin `{}`: {}", self.id(), resp.error.unwrap_or_else(|| "unknown error".into()));
+            bail!("connector `{}`: {}", self.id(), resp.error.unwrap_or_else(|| "unknown error".into()));
         }
         Ok(resp)
     }
@@ -188,7 +188,7 @@ impl Plugin {
 
     pub fn fetch(&self, source: &str, query: &Value, config: Map<String, Value>) -> Result<Vec<Item>> {
         if !self.manifest.provides.sources.iter().any(|s| s == source) {
-            bail!("plugin `{}` has no source `{source}` (has: {})", self.id(), self.manifest.provides.sources.join(", "));
+            bail!("connector `{}` has no source `{source}` (has: {})", self.id(), self.manifest.provides.sources.join(", "));
         }
         let req = Request::Fetch(FetchRequest { source: source.into(), query: query.clone(), config });
         Ok(self.call(&req)?.items.unwrap_or_default())
@@ -203,7 +203,7 @@ impl Plugin {
         config: Map<String, Value>,
     ) -> Result<Value> {
         if !self.manifest.provides.actions.iter().any(|s| s == action) {
-            bail!("plugin `{}` has no action `{action}` (has: {})", self.id(), self.manifest.provides.actions.join(", "));
+            bail!("connector `{}` has no action `{action}` (has: {})", self.id(), self.manifest.provides.actions.join(", "));
         }
         let req = Request::Act(ActRequest { action: action.into(), item, run, args, config });
         Ok(self.call(&req)?.result.unwrap_or(Value::Null))
@@ -215,10 +215,10 @@ pub fn which(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())
 }
 
-/// All plugins in the plugins folder.
+/// All connectors in the connectors folder.
 #[derive(Debug, Clone, Default)]
 pub struct Registry {
-    pub plugins: Vec<Plugin>,
+    pub connectors: Vec<Connector>,
     pub errors: Vec<(PathBuf, String)>,
 }
 
@@ -229,15 +229,15 @@ impl Registry {
         let mut dirs: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_dir()).collect();
         dirs.sort();
         for d in dirs {
-            if !d.join("plugin.toml").exists() {
+            if !d.join("connector.toml").exists() {
                 continue;
             }
-            match Plugin::load(&d) {
+            match Connector::load(&d) {
                 Ok(p) => {
                     if reg.get(p.id()).is_some() {
-                        reg.errors.push((d, format!("duplicate plugin id `{}`", p.id())));
+                        reg.errors.push((d, format!("duplicate connector id `{}`", p.id())));
                     } else {
-                        reg.plugins.push(p)
+                        reg.connectors.push(p)
                     }
                 }
                 Err(e) => reg.errors.push((d, format!("{e:#}"))),
@@ -246,12 +246,12 @@ impl Registry {
         reg
     }
 
-    pub fn get(&self, id: &str) -> Option<&Plugin> {
-        self.plugins.iter().find(|p| p.id() == id)
+    pub fn get(&self, id: &str) -> Option<&Connector> {
+        self.connectors.iter().find(|p| p.id() == id)
     }
 
-    pub fn require(&self, id: &str) -> Result<&Plugin> {
-        self.get(id).with_context(|| format!("plugin `{id}` is not installed (see `flow plugin list`)"))
+    pub fn require(&self, id: &str) -> Result<&Connector> {
+        self.get(id).with_context(|| format!("connector `{id}` is not installed (see `flow connector list`)"))
     }
 }
 
@@ -260,16 +260,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn loads_manifest_and_calls_script_plugin() {
+    fn loads_manifest_and_calls_script_connector() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("echo");
         std::fs::create_dir_all(&p).unwrap();
         std::fs::write(
-            p.join("plugin.toml"),
+            p.join("connector.toml"),
             "id = \"echo\"\ncommand = \"run.sh\"\n[provides]\nsources = [\"things\"]\nactions = [\"say\"]\n",
         )
         .unwrap();
-        // A plugin written in shell: echo back one item, or the args for acts.
+        // A connector written in shell: echo back one item, or the args for acts.
         std::fs::write(
             p.join("run.sh"),
             r#"#!/bin/sh
@@ -289,12 +289,12 @@ esac
         }
         let reg = Registry::load(dir.path());
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
-        let plugin = reg.require("echo").unwrap();
-        assert_eq!(plugin.ping().unwrap(), 1);
-        let items = plugin.fetch("things", &Value::Null, Map::new()).unwrap();
+        let connector = reg.require("echo").unwrap();
+        assert_eq!(connector.ping().unwrap(), 1);
+        let items = connector.fetch("things", &Value::Null, Map::new()).unwrap();
         assert_eq!(items[0].str("title"), Some("hello"));
-        assert!(plugin.fetch("nope", &Value::Null, Map::new()).is_err());
-        let r = plugin.act("say", None, RunInfo::default(), Value::Null, Map::new()).unwrap();
+        assert!(connector.fetch("nope", &Value::Null, Map::new()).is_err());
+        let r = connector.act("say", None, RunInfo::default(), Value::Null, Map::new()).unwrap();
         assert_eq!(r, Value::String("said".into()));
     }
 }

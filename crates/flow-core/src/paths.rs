@@ -41,8 +41,8 @@ impl Paths {
     pub fn automations_dir(&self) -> PathBuf {
         self.config_dir.join("automations")
     }
-    pub fn plugins_dir(&self) -> PathBuf {
-        self.config_dir.join("plugins")
+    pub fn connectors_dir(&self) -> PathBuf {
+        self.config_dir.join("connectors")
     }
     pub fn repos_dir(&self) -> PathBuf {
         self.root.join("repos")
@@ -77,7 +77,7 @@ impl Paths {
     /// The daemon socket. Unix socket paths are limited to ~104 bytes, so a
     /// long root falls back to a short, root-specific path in /tmp.
     pub fn socket(&self) -> PathBuf {
-        let p = self.root.join("flowd.sock");
+        let p = self.root.join("flow.sock");
         if p.as_os_str().len() < 100 {
             return p;
         }
@@ -87,14 +87,14 @@ impl Paths {
             h ^= b as u64;
             h = h.wrapping_mul(0x100000001b3);
         }
-        PathBuf::from(format!("/tmp/flowd-{h:016x}.sock"))
+        PathBuf::from(format!("/tmp/flow-{h:016x}.sock"))
     }
 
     pub fn ensure(&self) -> std::io::Result<()> {
         for d in [
             self.config_dir.clone(),
             self.automations_dir(),
-            self.plugins_dir(),
+            self.connectors_dir(),
             self.root.clone(),
             self.repos_dir(),
             self.worktrees_dir(),
