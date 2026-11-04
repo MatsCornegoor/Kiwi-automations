@@ -1,76 +1,74 @@
-# flow
+# Flow
 
-Local Claude Code automations, written in Rust. Connectors (GitHub, Todoist, timers, or anything you script) produce items. Each new item starts a headless Claude Code session in its own git worktree. The session is sandboxed so it can only touch flow's own folder.
+A macOS app that runs Claude Code for you. Connectors (GitHub, Todoist, or anything you script) and the built-in timer produce work. Each item starts a headless Claude Code session in its own git worktree. The session is sandboxed so it can only touch Flow's own folder.
 
 ```
- connectors ──items──► flowd (scheduler + dedupe) ──► runner: mirror → worktree → claude -p → push → actions
+ connectors / timer ──items──► engine (scheduler + dedupe) ──► runner: mirror → worktree → claude -p → push → actions
 ```
 
 The design is in [PLAN.md](PLAN.md).
 
-## Install and run
+## Install
 
 ```sh
-make install     # flow, flowd and the built-in connectors → ~/.cargo/bin
-flow up --open   # one command: init if needed, checks, daemon + web UI (Ctrl-C to stop)
+make install     # builds Flow.app (release) and copies it to /Applications
 ```
 
-`flow up` runs everything in the foreground. To keep flow running whenever you're logged in, use the background service instead:
+Open **Flow** from Spotlight or Launchpad. The app contains the engine:
+- Closing the window keeps Flow running in the menu bar. From the menu bar icon you can open it, pause scheduling or quit.
+- **Settings → Start at login** starts Flow in the menu bar when you log in.
+- **Settings → Install `flow` command** links the bundled CLI into `~/.local/bin`.
+
+Requirements: Claude Code (`claude`) logged in, `git`, and macOS 11 or later. On Linux, build with `cargo build --release` and run `target/release/flow-app`, or run headless with `flow up`. Linux needs `bubblewrap` and `socat` for the sandbox.
+
+## The app
+
+| Page | What you do there |
+|---|---|
+| **Automations** | Turn automations on and off, run them now, and create or edit them in a form: when (manual, schedule, or connector items), where (projects), Claude settings (connectors, skill, model, budget, isolation, permissions), what happens after the run (git, cleanup, actions), and the prompt |
+| **Runs** | Filter the history and open a run to watch it live: Claude's messages, tool calls, sandbox denials and the result. Also the prompt and the flow, setup, stderr and network logs. You can rerun a run, or open its worktree in your editor or in Orca |
+| **Connectors** | A settings form per connector (secrets go to the macOS Keychain), a status check, "Try it" to fetch sample items, adding a connector from a folder, and **Copy "build a connector" prompt** |
+| **Projects** | Add a local folder or a git remote, with base branch, GitHub repo, setup script and extra network domains |
+| **Settings** | Pause scheduling, start at login, parallel runs, notifications, Claude login token, network allowlist, and "Check setup" (`flow doctor`) |
+
+Every form writes the same files you can edit by hand: `~/.config/flow/flow.toml` (comments are kept) and `~/.config/flow/automations/*.md`.
+
+## Headless and CLI
 
 ```sh
-flow install     # launchd agent (macOS) / systemd --user unit (Linux)
-flow ui          # open the web UI
-flow status
+flow up          # run the engine without the app (servers); `flow install` starts it at login
+flow status      # talks to the running app or engine
+flow pause | resume
+flow automations run fix-typos [--daemon]
+flow doctor      # claude, git, sandbox, projects, connectors, automations
+flow selftest    # real Claude sessions try to escape the isolation; every attempt must fail
 ```
-
-Useful checks: `flow doctor` covers claude, git, the sandbox, projects, connectors and automations. `flow selftest` starts real Claude sessions that try to escape the isolation; every attempt must fail.
-
-## Web UI
-
-`flowd` serves a dashboard at `http://127.0.0.1:7878` (`ui_port` in flow.toml, `ui = false` turns it off). From the dashboard you can:
-- see automations with an on/off switch and a "Run now" button, and edit them with validation on save
-- browse run history with filters
-- watch a run live: Claude's tool calls, sandbox denials, the result, the prompt, and the setup, stderr and network logs
-- rerun a run, open its worktree in your editor or Orca, and see connectors and projects
-
-The server binds to loopback only, rejects non-localhost `Host` headers, and requires a per-process token on every request that changes something.
 
 ## Development
 
 ```sh
-make dev         # debug build + isolated dev instance (.dev/) with a demo project, UI on :7879
-make dev-fake    # same, but a fake `claude` streams a scripted session (no API cost)
-make dev-watch   # rebuild + restart on Rust changes (cargo install cargo-watch)
-make dev-reset   # wipe .dev/
+make dev           # debug build of the app on an isolated instance (.dev/) with a demo project
+make dev-fake      # same, but a fake `claude` streams a scripted session (no API cost)
+make dev-watch     # rebuild + relaunch on Rust changes (cargo install cargo-watch)
+make dev-headless  # engine only
+make dev-reset     # wipe .dev/
+make app           # build target/Flow.app without installing
 make test lint
 ```
 
-The dev instance never touches `~/.config/flow` or `~/.flow`, so it can run next to your real one. The UI page is read from `crates/flowd/ui/index.html` on every request, so you can edit the HTML and reload without rebuilding. Options are listed in `scripts/dev.sh --help`.
+The dev instance never touches `~/.config/flow` or `~/.flow`, so it can run next to your real Flow app. To check a page without clicking through the app: `FLOW_APP_SCREENSHOT=out.png FLOW_APP_PAGE=automation:demo-fix target/debug/flow-app` renders the page, saves a PNG and quits.
 
-Requirements: Claude Code (`claude`) logged in, `git`, and macOS (Seatbelt) or Linux with `bubblewrap` and `socat`.
+## Timer
 
-## Quick start
+Schedules are built in. You don't need a connector for them:
 
-```toml
-# ~/.config/flow/flow.toml
-[projects.webshop]
-remote = "git@github.com:me/webshop.git"   # or: path = "~/code/webshop"
-repo = "me/webshop"                        # routes GitHub items to this project
-base = "main"
-setup = "pnpm install --frozen-lockfile"   # runs in every new worktree
-
-[connectors.github]
-token = "cmd:gh auth token"                # or keychain:flow-github / env:GITHUB_TOKEN
+```yaml
+trigger:
+  schedule: weekdays 09:00   # hourly | daily 08:30 | weekly fri 17:00 | "0 9 * * 1-5" | "RRULE:FREQ=WEEKLY;BYDAY=TU"
+missed_run_grace: 2h         # asleep at 09:00? run once on wake if it's at most 2h late
 ```
 
-```sh
-flow automations create fix-typos --project webshop --schedule "weekdays 09:00" \
-  --prompt "Fix one typo in the docs and commit it."
-flow automations run fix-typos --dry-run   # show the rendered prompt
-flow automations run fix-typos             # run now, streaming the session
-flow automations enable fix-typos          # let flowd schedule it
-flow status
-```
+`poll: every 30m` repeats at a fixed interval. With a `source`, it sets how often Flow checks the connector for new items.
 
 ## Automations
 
@@ -122,11 +120,15 @@ Templates can use `item.*` (the connector's fields plus `id` and `rev`), `projec
 A connector is a folder in `~/.config/flow/connectors/<id>/`:
 
 ```
-connector.toml        id, command, provides.{sources,actions,skills,mcp}, network.allowed_domains
+connector.toml     id, command, provides.{sources,actions,skills,mcp}, settings, network.allowed_domains
 bin/…              the executable (any language)
 skills/<name>/SKILL.md
 mcp.json           optional; `{{ config.<key> }}` is filled from [connectors.<id>] in flow.toml
 ```
+
+Each `[[settings]]` entry (`key`, `label`, `kind = text|secret|url|number|bool`, `help`, `required`) becomes a field in the app's settings form for that connector.
+
+**To build your own connector,** use the ready-made Claude Code prompt in [docs/connector-prompt.md](docs/connector-prompt.md). You can also get it with `flow connector prompt` or **Connectors → Copy "build a connector" prompt** in the app. Fill in the service, the items and the actions, paste it into Claude Code, then add the result with **Add from folder…**.
 
 For each call, flow runs the command, writes one JSON request line to its stdin and reads one JSON response line from its stdout:
 
@@ -192,11 +194,11 @@ A per-run proxy enforces the domain allowlist, and `HTTPS_PROXY` points Claude a
 ## CLI
 
 ```
-flow up [--open] | ui | init | install | uninstall | status | doctor | selftest [--strict]
+flow up | init | install | uninstall | status | pause | resume | doctor | selftest [--strict]
 flow automations list | show | create | edit | enable | disable | run [--dry-run|--daemon|--all|--item|--project] | runs | remove
 flow runs [--failed] [--automation] [--json]     flow logs <run> [-f] [--raw]
 flow rerun <run> [--here]                        flow open <run> [--orca]
-flow connector list | add | fork | remove | test | act
+flow connector list | prompt | add | fork | remove | test | act
 ```
 
 Run ids accept unique prefixes, like git.
@@ -204,12 +206,15 @@ Run ids accept unique prefixes, like git.
 ## Layout
 
 ```
-crates/flow-connector-sdk   protocol types + serve()
-crates/flow-core         config, automations, schedules, dedupe/state (SQLite), connector host, built-ins
-crates/flow-runner       mirrors, worktrees, isolation settings, Seatbelt profile, proxy, claude, actions
-crates/flowd             scheduler, run queue (global + per-project limits), unix socket API, web UI (ui/index.html)
-crates/flow-cli          `flow`
+crates/flow-connector-sdk  protocol types + serve()
+crates/flow-core           config (+ comment-preserving edits), automations (+ serializer), schedules, state (SQLite), connector host, built-ins
+crates/flow-runner         mirrors, worktrees, isolation settings, Seatbelt profile, proxy, claude, actions
+crates/flow-engine         scheduler, run queue (global + per-project limits), control socket, start-at-login
+crates/flow-app            the egui desktop app (engine in-process, menu bar icon)
+crates/flow-cli            `flow`
 connectors/{github,todoist}
+scripts/                   dev.sh, bundle-macos.sh
+docs/connector-prompt.md   prompt for building connectors with Claude Code
 ```
 
 ## Known limitations
@@ -218,4 +223,6 @@ connectors/{github,todoist}
 - Strict-mode networking only works for tools that respect `HTTPS_PROXY`. Anything else is blocked by Seatbelt rather than leaking.
 - Linux support (systemd unit, bubblewrap sandbox) is implemented but untested. Strict mode is macOS-only.
 - `flow open --orca` adds the worktree to Orca as a repo through `orca repo add`.
-- `max_concurrent_runs` is read when the daemon starts. Automations, connectors and projects reload on every tick, every 20 seconds.
+- `max_concurrent_runs` is read when the engine starts, so changing it needs a restart. Automations, connectors and projects reload on every tick, every 20 seconds.
+- Flow.app is ad-hoc signed, not notarized. That's fine for a build you made yourself, but sharing it with others needs a Developer ID.
+- Quitting the app (or killing it) stops runs in progress. They are marked as interrupted the next time Flow starts.

@@ -1,0 +1,330 @@
+//! Runs: history and the live run view.
+
+use crate::app::{FlowApp, Page};
+use crate::events::Event;
+use crate::widgets::{self, card, ERR, OK};
+use eframe::egui::{self, ComboBox, Grid, RichText, Ui};
+use flow_core::db::{Run, RunStatus};
+use std::path::{Path, PathBuf};
+
+const STATUSES: [RunStatus; 5] = [RunStatus::Running, RunStatus::Queued, RunStatus::Succeeded, RunStatus::Failed, RunStatus::Skipped];
+
+impl FlowApp {
+    /// A clickable table of runs; returns the id of a clicked run.
+    pub fn runs_table(&self, ui: &mut Ui, runs: &[Run], show_automation: bool) -> Option<String> {
+        let mut clicked = None;
+        card(ui, |ui| {
+            Grid::new(("runs", show_automation)).num_columns(7).striped(true).spacing([16.0, 8.0]).show(ui, |ui| {
+                for h in ["Status", "Run", if show_automation { "Automation" } else { "" }, "Project", "Started", "Duration", "Cost"] {
+                    ui.label(RichText::new(h).small().weak());
+                }
+                ui.end_row();
+                for r in runs {
+                    widgets::status_pill(ui, r.status);
+                    ui.vertical(|ui| {
+                        let link = ui.add(egui::Label::new(RichText::new(&r.id).monospace()).sense(egui::Sense::click()));
+                        if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            clicked = Some(r.id.clone());
+                        }
+                        let mut note = vec![];
+                        if r.changed {
+                            note.push("changed".to_string());
+                        }
+                        if let Some(i) = &r.item_id {
+                            note.push(i.clone());
+                        }
+                        if let Some(reason) = &r.reason {
+                            note.push(reason.chars().take(70).collect());
+                        }
+                        if !note.is_empty() {
+                            ui.label(RichText::new(note.join(" · ")).small().weak());
+                        }
+                    });
+                    if show_automation {
+                        ui.label(&r.automation);
+                    } else {
+                        ui.label("");
+                    }
+                    ui.label(&r.project);
+                    ui.label(widgets::ago(r.created_at)).on_hover_text(widgets::when(r.created_at));
+                    ui.label(widgets::duration(r));
+                    ui.label(widgets::cost(r.cost_usd));
+                    ui.end_row();
+                }
+            });
+        });
+        clicked
+    }
+
+    pub fn page_runs(&mut self, ui: &mut Ui) {
+        widgets::page_title(ui, "Runs", Some("Every Claude session flow started, newest first."));
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            let names: Vec<String> = self.automations.iter().map(|a| a.name.clone()).collect();
+            let f = &mut self.runs_filter;
+            ComboBox::from_id_salt("f_auto")
+                .selected_text(if f.automation.is_empty() { "All automations" } else { &f.automation })
+                .show_ui(ui, |ui| {
+                    changed |= ui.selectable_value(&mut f.automation, String::new(), "All automations").changed();
+                    for n in &names {
+                        changed |= ui.selectable_value(&mut f.automation, n.clone(), n).changed();
+                    }
+                });
+            ComboBox::from_id_salt("f_status")
+                .selected_text(f.status.map(|s| s.as_str()).unwrap_or("All statuses"))
+                .show_ui(ui, |ui| {
+                    changed |= ui.selectable_value(&mut f.status, None, "All statuses").changed();
+                    for s in STATUSES {
+                        changed |= ui.selectable_value(&mut f.status, Some(s), s.as_str()).changed();
+                    }
+                });
+            if !f.project.is_empty() {
+                if ui.button(format!("project: {} ×", f.project)).clicked() {
+                    f.project.clear();
+                    changed = true;
+                }
+            }
+        });
+        if changed {
+            self.refresh();
+        }
+        ui.add_space(6.0);
+        if self.runs.is_empty() {
+            card(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(16.0);
+                    ui.weak("No runs yet.");
+                    ui.add_space(16.0);
+                });
+            });
+            return;
+        }
+        let runs = self.runs.clone();
+        if let Some(id) = self.runs_table(ui, &runs, true) {
+            self.open_run(&id);
+        }
+    }
+
+    pub fn page_run(&mut self, ui: &mut Ui) {
+        let Some(env) = self.env.clone() else { return };
+        let Some(view) = self.run_view.as_mut() else {
+            self.page = Page::Runs;
+            return;
+        };
+        // Refresh the run row while it isn't final, and the timeline always.
+        if view.run.as_ref().is_none_or(|r| !r.status.is_final()) {
+            if let Ok(db) = env.db() {
+                view.run = db.get_run(&view.id).ok().flatten();
+            }
+        }
+        view.timeline.update(&env.paths.log_file(&view.id));
+        let Some(run) = view.run.clone() else {
+            ui.colored_label(ERR, format!("No run {}", view.id));
+            return;
+        };
+
+        let mut action: Option<&str> = None;
+        if ui.link("‹ Runs").clicked() {
+            action = Some("back");
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&run.id).size(21.0).strong().monospace());
+            widgets::status_pill(ui, run.status);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if run.project != "-" && widgets::primary_button(ui, "Rerun").clicked() {
+                    action = Some("rerun");
+                }
+                let wt_exists = run.worktree.as_deref().is_some_and(|w| Path::new(w).exists());
+                if wt_exists {
+                    if ui.button("Open in Orca").clicked() {
+                        action = Some("orca");
+                    }
+                    if ui.button("Open worktree").clicked() {
+                        action = Some("worktree");
+                    }
+                }
+                if ui.button("Show logs").clicked() {
+                    action = Some("logs");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        card(ui, |ui| {
+            Grid::new("run_meta").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
+                let kv = |ui: &mut Ui, k: &str, v: String| {
+                    ui.label(RichText::new(k).weak());
+                    ui.label(v);
+                    ui.end_row();
+                };
+                ui.label(RichText::new("Automation").weak());
+                if ui.link(&run.automation).clicked() {
+                    action = Some("automation");
+                }
+                ui.end_row();
+                kv(ui, "Project", run.project.clone());
+                let item: Option<flow_connector_sdk::Item> = run.item_json.as_deref().and_then(|s| serde_json::from_str(s).ok());
+                if let Some(item) = &item {
+                    ui.label(RichText::new("Item").weak());
+                    ui.horizontal(|ui| {
+                        let title = item.str("title").unwrap_or(&item.id).to_string();
+                        match item.str("url") {
+                            Some(url) => {
+                                ui.hyperlink_to(title, url);
+                            }
+                            None => {
+                                ui.label(title);
+                            }
+                        }
+                        ui.weak(&item.id);
+                    });
+                    ui.end_row();
+                }
+                kv(
+                    ui,
+                    "Branch",
+                    format!(
+                        "{}{}{}",
+                        run.branch.clone().unwrap_or("–".into()),
+                        if run.changed { "  · changed" } else { "" },
+                        if run.pushed { "  · pushed" } else { "" }
+                    ),
+                );
+                kv(ui, "Worktree", run.worktree.clone().unwrap_or("–".into()));
+                kv(ui, "Started", format!("{} · {}", widgets::when(run.started_at.unwrap_or(run.created_at)), widgets::duration(&run)));
+                kv(ui, "Cost", format!("{}{}", widgets::cost(run.cost_usd), run.turns.map(|t| format!(" · {t} turns")).unwrap_or_default()));
+                if let Some(s) = &run.session_id {
+                    kv(ui, "Session", s.clone());
+                }
+                if let Some(r) = &run.reason {
+                    ui.label(RichText::new("Reason").weak());
+                    ui.colored_label(ERR, r);
+                    ui.end_row();
+                }
+            });
+        });
+
+        // Tabs.
+        let run_dir = env.paths.run_dir(&run.id);
+        let mut tabs: Vec<(&str, Option<PathBuf>)> = vec![
+            ("Session", None),
+            ("Prompt", Some(run_dir.join("prompt.md"))),
+            ("Flow log", Some(flow_runner::run::flow_log_file(&env.paths, &run.id))),
+        ];
+        for (label, p) in [("Setup", run_dir.join("setup.log")), ("Stderr", env.paths.stderr_file(&run.id)), ("Network", run_dir.join("proxy.log"))] {
+            if std::fs::metadata(&p).map(|m| m.len() > 0).unwrap_or(false) {
+                tabs.push((label, Some(p)));
+            }
+        }
+        ui.add_space(10.0);
+        let view = self.run_view.as_mut().unwrap();
+        ui.horizontal(|ui| {
+            for (i, (label, _)) in tabs.iter().enumerate() {
+                ui.selectable_value(&mut view.tab, i, *label);
+            }
+        });
+        ui.separator();
+        match tabs.get(view.tab) {
+            Some((_, Some(p))) => {
+                let text = std::fs::read_to_string(p).unwrap_or_else(|_| "(empty)".into());
+                card(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(text).monospace().size(12.5)).wrap());
+                });
+            }
+            _ => {
+                if view.timeline.events.is_empty() {
+                    ui.weak(if run.status.is_final() { "No Claude session for this run." } else { "Waiting for Claude…" });
+                }
+                for ev in &view.timeline.events {
+                    render_event(ui, ev);
+                    ui.add_space(4.0);
+                }
+                if !run.status.is_final() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.weak("running…");
+                    });
+                }
+            }
+        }
+
+        match action {
+            Some("back") => self.page = Page::Runs,
+            Some("rerun") => self.rerun(&run.id),
+            Some("automation") => self.edit_automation(Some(run.automation.clone())),
+            Some("worktree") => {
+                if let Some(w) = &run.worktree {
+                    let cmd = env.cfg.open_command.clone();
+                    let r = match cmd {
+                        Some(c) => std::process::Command::new("sh").arg("-c").arg(format!("{c} \"$1\"")).arg("sh").arg(w).status().map(|_| ()).map_err(anyhow::Error::from),
+                        None if flow_core::connector::which("code").is_some() => std::process::Command::new("code").arg(w).status().map(|_| ()).map_err(anyhow::Error::from),
+                        None => crate::pages::open_path(Path::new(w)),
+                    };
+                    if let Err(e) = r {
+                        self.toast(format!("{e:#}"), true);
+                    }
+                }
+            }
+            Some("orca") => {
+                if let Some(w) = &run.worktree {
+                    match std::process::Command::new("orca").args(["repo", "add", "--path", w]).output() {
+                        Ok(o) if o.status.success() => self.toast("Added to Orca", false),
+                        Ok(o) => self.toast(String::from_utf8_lossy(&o.stderr).trim().to_string(), true),
+                        Err(e) => self.toast(format!("orca: {e}"), true),
+                    }
+                }
+            }
+            Some("logs") => {
+                let _ = crate::pages::open_path(&env.paths.logs_dir());
+            }
+            _ => {}
+        }
+    }
+}
+
+fn render_event(ui: &mut Ui, ev: &Event) {
+    match ev {
+        Event::System(s) => {
+            ui.label(RichText::new(s).small().weak());
+        }
+        Event::Text(t) => {
+            card(ui, |ui| {
+                ui.add(egui::Label::new(t).wrap());
+            });
+        }
+        Event::Tool { id, name, arg, input, result, error } => {
+            let header = RichText::new(format!(
+                "{}  {}{}",
+                name,
+                arg.chars().take(110).collect::<String>(),
+                match (result, error) {
+                    (None, _) => "   …".to_string(),
+                    (Some(_), true) => "   × denied/error".to_string(),
+                    _ => String::new(),
+                }
+            ))
+            .monospace()
+            .size(12.5)
+            .color(if *error { ERR } else { ui.visuals().text_color() });
+            egui::CollapsingHeader::new(header).id_salt(id).show(ui, |ui| {
+                ui.label(RichText::new(input).monospace().size(12.0).weak());
+                if let Some(r) = result {
+                    ui.separator();
+                    ui.add(egui::Label::new(RichText::new(r).monospace().size(12.0)).wrap());
+                }
+            });
+        }
+        Event::Result { ok, summary, text } => {
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    widgets::pill(ui, if *ok { "succeeded" } else { "failed" }, if *ok { OK } else { ERR });
+                    ui.weak(summary);
+                });
+                if let Some(t) = text {
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(t).wrap());
+                }
+            });
+        }
+    }
+}

@@ -1,29 +1,31 @@
-.PHONY: dev dev-fake dev-watch dev-reset build release test lint install uninstall
+.PHONY: dev dev-fake dev-watch dev-headless dev-reset app install build test lint
 
-dev:        ## dev build: daemon + UI on :7879 with a demo project (.dev/)
+dev:          ## debug build of the Flow app on an isolated dev instance (.dev/) with a demo project
 	scripts/dev.sh
 
-dev-fake:   ## same, with a fake claude (no API cost)
+dev-fake:     ## same, with a fake claude that streams a scripted session (no API cost)
 	scripts/dev.sh --fake
 
-dev-watch:  ## rebuild + restart on Rust changes (cargo-watch)
+dev-watch:    ## rebuild + relaunch on Rust changes (cargo-watch)
 	scripts/dev.sh --watch
 
-dev-reset:  ## wipe the dev instance
+dev-headless: ## dev instance without the app (engine only)
+	scripts/dev.sh --headless
+
+dev-reset:    ## wipe the dev instance
 	rm -rf .dev
+
+app:          ## build target/Flow.app (release)
+	scripts/bundle-macos.sh
+
+install:      ## build Flow.app and copy it to /Applications
+	scripts/bundle-macos.sh --install
 
 build:
 	cargo build
-
-release:
-	cargo build --release
 
 test:
 	cargo test
 
 lint:
 	cargo clippy --all-targets
-
-install:    ## install flow, flowd and the built-in connectors into ~/.cargo/bin
-	for p in crates/flow-cli crates/flowd connectors/github connectors/todoist; do cargo install --quiet --path $$p || exit 1; done
-	@echo "installed — next: flow up (foreground) or flow init && flow install (background)"

@@ -328,3 +328,11 @@ All milestones M0–M5 are implemented, apart from the optional web UI. Where th
 - **Tool hints:** the system prompt lists the allowed tools, so Claude runs commands one at a time instead of chaining a denied command.
 - **`flow selftest`:** this is how the M0 isolation tests are delivered. It runs real sessions that try to read and write outside the root, reach a domain that isn't allowlisted, and read a secret from flow's environment, then confirms that committing inside the worktree still works. It also flags steps the model didn't attempt, since those checks are inconclusive.
 - **Socket path:** if the daemon socket path would exceed the unix socket length limit, it falls back to `/tmp/flowd-<hash>.sock`.
+
+## Desktop app iteration (2026-11-04)
+
+- **Connectors:** "plugins" are now called connectors everywhere. That covers the `connectors/` folder, `connector.toml`, the `[connectors.<id>]` config section, `flow connector …`, and `flow-connector-sdk`.
+- **Built-in timer:** the timer is part of the app, not a connector. Use `trigger.schedule` (presets, cron, RRULE) or `poll: every …`.
+- **Desktop app:** the web UI is gone. Flow is a native egui/eframe app (`crates/flow-app`, bundled as `Flow.app`) that runs the engine in-process (`crates/flow-engine`, formerly `flowd`). Closing the window keeps Flow running in the menu bar. It can start at login. The CLI talks to the app over the same socket, and `flow up` remains for headless machines.
+- **Forms, not text fields:** automations are edited in a form and written back as minimal frontmatter (`automation::to_markdown`). Connector settings come from `[[settings]]` in the manifest, and secrets can go to the Keychain. Projects and global settings are edited through `config_edit`, which uses `toml_edit` so comments are kept.
+- **Connector authoring:** `docs/connector-prompt.md` is a Claude Code prompt for building new connectors. It's available in the app, through `flow connector prompt`, and in the docs.

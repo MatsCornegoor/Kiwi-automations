@@ -87,6 +87,14 @@ enum Cmd {
 }
 
 fn main() {
+    // Behave like other CLI tools when piped into `head` etc.
+    #[cfg(unix)]
+    unsafe {
+        extern "C" {
+            fn signal(sig: i32, handler: usize) -> usize;
+        }
+        signal(13 /* SIGPIPE */, 0 /* SIG_DFL */);
+    }
     let cli = Cli::parse();
     // `flow up` runs the daemon in the foreground: show its log.
     let default_level = if matches!(cli.cmd, Cmd::Up { .. }) { "info" } else { "warn" };

@@ -1,0 +1,28 @@
+[package]
+name = "flow-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Flow desktop app: automations, runs, connectors and the engine in one window"
+
+[[bin]]
+name = "flow-app"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+flow-core.workspace = true
+flow-runner.workspace = true
+flow-connector-sdk.workspace = true
+flow-engine = { path = "../flow-engine" }
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "persistence", "wayland", "x11"] }
+egui_extras = "0.37"
+tray-icon = "0.26"
+rfd = "0.17"
+toml_edit = "0.22"

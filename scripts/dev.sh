@@ -1,28 +1,26 @@
 #!/usr/bin/env bash
-# Dev build: an isolated flow instance for this checkout.
+# Dev build: the Flow app (debug) on an isolated instance for this checkout.
 #
-#   scripts/dev.sh            build (debug) and run daemon + UI on :7879
+#   scripts/dev.sh            build and open the app on the dev instance
 #   scripts/dev.sh --fake     use a fake `claude` that streams a scripted session (free, fast)
-#   scripts/dev.sh --watch    rebuild + restart on Rust changes (needs cargo-watch)
+#   scripts/dev.sh --watch    rebuild + relaunch on Rust changes (needs cargo-watch)
+#   scripts/dev.sh --headless run the engine without the app (`flow up`)
 #   scripts/dev.sh --reset    wipe the dev instance first
-#   scripts/dev.sh --open     open the UI in the browser
 #
 # Config and data live in .dev/ (never ~/.config/flow or ~/.flow), so a dev
-# instance runs side by side with your real one. The UI page is served from
-# crates/flowd/ui/ on every request: edit index.html and reload.
+# instance runs side by side with your real Flow app.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DEV="${FLOW_DEV_DIR:-$REPO/.dev}"
-PORT="${FLOW_DEV_PORT:-7879}"
-FAKE=0 WATCH=0 RESET=0 OPEN=""
+FAKE=0 WATCH=0 RESET=0 HEADLESS=0
 for arg in "$@"; do
   case "$arg" in
     --fake) FAKE=1 ;;
     --watch) WATCH=1 ;;
     --reset) RESET=1 ;;
-    --open) OPEN="--open" ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    --headless) HEADLESS=1 ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg" >&2; exit 1 ;;
   esac
 done
@@ -30,7 +28,6 @@ done
 export FLOW_CONFIG_DIR="$DEV/config"
 export FLOW_ROOT="$DEV/root"
 export FLOW_DEV=1
-export FLOW_UI_DIR="$REPO/crates/flowd/ui"
 
 if [[ $RESET == 1 ]]; then
   rm -rf "$DEV"
@@ -43,7 +40,7 @@ BIN="$REPO/target/debug"
 
 if [[ ! -f "$FLOW_CONFIG_DIR/flow.toml" ]]; then
   "$BIN/flow" init >/dev/null
-  sed -i.bak "s/^ui_port = .*/ui_port = $PORT/; s/^notify = true/notify = false/" "$FLOW_CONFIG_DIR/flow.toml"
+  sed -i.bak "s/^notify = true/notify = false/" "$FLOW_CONFIG_DIR/flow.toml"
   rm -f "$FLOW_CONFIG_DIR/flow.toml.bak"
 
   # A demo project with an obvious bug.
@@ -123,13 +120,16 @@ else
   sed -i.bak '/^claude_bin = .*fake-claude/d' "$FLOW_CONFIG_DIR/flow.toml"; rm -f "$FLOW_CONFIG_DIR/flow.toml.bak"
 fi
 
-echo "dev instance: $DEV  ·  UI: http://127.0.0.1:$PORT"
+echo "dev instance: $DEV"
+if [[ $HEADLESS == 1 ]]; then
+  exec "$BIN/flow" up --no-check
+fi
 if [[ $WATCH == 1 ]]; then
   if ! command -v cargo-watch >/dev/null; then
     echo "--watch needs cargo-watch: cargo install cargo-watch" >&2
     exit 1
   fi
   cd "$REPO"
-  exec cargo watch -q -w crates -w connectors -i 'crates/flowd/ui/*' -x build -s "$BIN/flow up --no-check"
+  exec cargo watch -q -w crates -w connectors -x build -s "$BIN/flow-app"
 fi
-exec "$BIN/flow" up --no-check $OPEN
+exec "$BIN/flow-app"

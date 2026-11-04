@@ -5,6 +5,7 @@ members = [
   "crates/flow-core",
   "crates/flow-runner",
   "crates/flow-engine",
+  "crates/flow-app",
 
   "crates/flow-cli",
   "connectors/github",

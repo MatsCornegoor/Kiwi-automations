@@ -9,7 +9,7 @@ key = "token"
 label = "API token"
 kind = "secret"
 required = true
-help = "Todoist → Settings → Integrations → Developer."
+help = "In Todoist: Settings > Integrations > Developer."
 
 [provides]
 sources = ["tasks"]
