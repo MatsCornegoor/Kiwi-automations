@@ -149,9 +149,6 @@ impl FlowApp {
                     if widgets::danger_button(ui, "Delete").clicked() {
                         action = Some("delete");
                     }
-                    if ui.button("Open file").clicked() {
-                        action = Some("file");
-                    }
                     if ui.button("Run now").on_hover_text("Saves first").clicked() {
                         action = Some("run");
                     }
@@ -442,11 +439,6 @@ impl FlowApp {
                 self.refresh();
                 self.page = Page::Automations;
                 return;
-            }
-            Some("file") => {
-                if let Some(p) = &path {
-                    let _ = crate::pages::open_path(p);
-                }
             }
             Some(a @ ("save" | "run")) => {
                 let dir = env.as_ref().map(|e| e.paths.automations_dir()).unwrap_or_default();

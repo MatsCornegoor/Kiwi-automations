@@ -556,9 +556,10 @@ impl eframe::App for FlowApp {
             )
             .show(ui, |ui| self.nav(ui));
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin { left: 32, right: 32, top: 24, bottom: 10 }))
+            .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin { left: 32, right: 0, top: 24, bottom: 10 }))
             .show(ui, |ui| {
                 if let Some(err) = self.env_error.clone() {
+                    ui.set_max_width(ui.available_width() - 32.0);
                     widgets::page_title(ui, "Configuration problem", None);
                     widgets::card(ui, |ui| {
                         ui.colored_label(ERR, err);
@@ -586,19 +587,23 @@ impl eframe::App for FlowApp {
                     area = area.vertical_scroll_offset(px);
                 }
                 area.show(ui, |ui| {
-                    match self.page.clone() {
-                        Page::Automations => self.page_automations(ui),
-                        Page::Automation(_) => self.page_automation_form(ui),
-                        Page::Runs => self.page_runs(ui),
-                        Page::Run(_) => self.page_run(ui),
-                        Page::Connectors => self.page_connectors(ui),
-                        Page::Projects => self.page_projects(ui),
-                        Page::Settings => self.page_settings(ui),
-                    }
-                    ui.add_space(30.0);
-                    if self.scroll_bottom {
-                        ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
-                    }
+                    // The page's right padding lives inside the scroll area, so
+                    // the scroll bar sits at the window edge.
+                    egui::Frame::new().inner_margin(egui::Margin { right: 32, ..Default::default() }).show(ui, |ui| {
+                        match self.page.clone() {
+                            Page::Automations => self.page_automations(ui),
+                            Page::Automation(_) => self.page_automation_form(ui),
+                            Page::Runs => self.page_runs(ui),
+                            Page::Run(_) => self.page_run(ui),
+                            Page::Connectors => self.page_connectors(ui),
+                            Page::Projects => self.page_projects(ui),
+                            Page::Settings => self.page_settings(ui),
+                        }
+                        ui.add_space(30.0);
+                        if self.scroll_bottom {
+                            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                        }
+                    });
                 });
             });
         self.toasts(&ctx);
