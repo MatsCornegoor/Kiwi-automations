@@ -100,7 +100,7 @@ pub struct AutomationForm {
     pub model: String,
     /// A model id that isn't one of the presets (shows the text field).
     pub custom_model: bool,
-    pub budget_enabled: bool,
+    /// Max spend per run in USD; 0 means no limit.
     pub budget: f64,
     pub timeout: String,
     pub custom_tools: bool,
@@ -184,7 +184,6 @@ impl AutomationForm {
         f.is_new = true;
         f.trigger = TriggerKind::Schedule;
         f.schedule_mode = ScheduleMode::Weekdays;
-        f.budget_enabled = true;
         f.budget = 2.0;
         f.timeout = "30m".into();
         f
@@ -252,8 +251,7 @@ impl AutomationForm {
             skill: m.skill.clone().unwrap_or_default(),
             model: c.model.clone().unwrap_or_default(),
             custom_model: c.model.as_deref().is_some_and(|m| !MODEL_PRESETS.contains(&m)),
-            budget_enabled: c.max_budget_usd.is_some(),
-            budget: c.max_budget_usd.unwrap_or(2.0),
+            budget: c.max_budget_usd.unwrap_or(0.0),
             timeout: c.timeout.clone().unwrap_or_default(),
             custom_tools: c.allowed_tools.is_some(),
             allowed_tools: c
@@ -355,7 +353,7 @@ impl AutomationForm {
         m.uses = self.uses.clone();
         m.skill = Self::opt(&self.skill);
         m.claude.model = Self::opt(&self.model);
-        m.claude.max_budget_usd = self.budget_enabled.then_some(self.budget);
+        m.claude.max_budget_usd = (self.budget > 0.0).then_some(self.budget);
         m.claude.timeout = Self::opt(&self.timeout);
         m.claude.allowed_tools = self.custom_tools.then(|| split_lines(&self.allowed_tools));
         m.claude.denied_tools = split_lines(&self.denied_tools);

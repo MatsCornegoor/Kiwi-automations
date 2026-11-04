@@ -1,8 +1,8 @@
 //! Automations: list + form editor.
 
 use crate::app::{FlowApp, Page};
-use crate::form::{ActionRow, ProjectsMode, QueryRow, ScheduleMode, TriggerKind, WEEKDAYS};
-use crate::widgets::{self, card, settings_block, settings_row, settings_section, ERR};
+use crate::form::{ProjectsMode, QueryRow, ScheduleMode, TriggerKind, WEEKDAYS};
+use crate::widgets::{self, card, section_title, settings_block, settings_row, settings_section, ERR};
 use eframe::egui::{self, ComboBox, RichText, TextEdit, Ui};
 use flow_core::automation::{Automation, Cleanup, IsolationMode, SessionMode};
 use flow_core::db::RunFilter;
@@ -167,299 +167,247 @@ impl FlowApp {
         ui.add_space(6.0);
 
         // General.
-        settings_section(ui, "General");
-        settings_row(ui, true, "Name", Some("Used as the file name: letters, digits, - and _."), |ui| {
-            ui.add_enabled(form.is_new, TextEdit::singleline(&mut form.name).hint_text("fix-issues").desired_width(300.0));
-        });
-        settings_row(ui, false, "Description", None, |ui| {
-            ui.add(TextEdit::singleline(&mut form.description).hint_text("What this automation does").desired_width(420.0));
-        });
-        settings_row(ui, false, "Enabled", Some("Disabled automations only run when you press Run now."), |ui| {
-            widgets::toggle(ui, &mut form.enabled);
+        settings_section(ui, "General", |ui| {
+            settings_row(ui, true, "Name", Some("Used as the file name: letters, digits, - and _."), |ui| {
+                ui.add_enabled(form.is_new, TextEdit::singleline(&mut form.name).hint_text("fix-issues").desired_width(300.0));
+            });
+            settings_row(ui, false, "Description", None, |ui| {
+                ui.add(TextEdit::singleline(&mut form.description).hint_text("What this automation does").desired_width(420.0));
+            });
+            settings_row(ui, false, "Enabled", Some("Disabled automations only run when you press Run now."), |ui| {
+                widgets::toggle(ui, &mut form.enabled);
+            });
         });
 
         // When.
-        settings_section(ui, "When");
-        settings_row(ui, true, "Trigger", None, |ui| {
-            widgets::segmented(
-                ui,
-                &mut form.trigger,
-                &[(TriggerKind::Manual, "Manually"), (TriggerKind::Schedule, "On a schedule"), (TriggerKind::Source, "Connector items")],
-            );
-        });
-        match form.trigger {
-            TriggerKind::Manual => {}
-            TriggerKind::Schedule => {
-                let next = (form.schedule_mode != ScheduleMode::Every)
-                    .then(|| flow_core::schedule::Schedule::parse(&form.schedule_string()).ok())
-                    .flatten()
-                    .and_then(|s| s.next_after(chrono::Local::now()))
-                    .map(|n| format!("Next run: {}", widgets::when(n)));
-                settings_row(ui, false, "Repeat", next.as_deref(), |ui| {
-                    // Right-to-left: the last control added appears first.
-                    match form.schedule_mode {
-                        ScheduleMode::Daily | ScheduleMode::Weekdays => {
-                            ui.add(TextEdit::singleline(&mut form.time).hint_text("09:00").desired_width(64.0));
+        settings_section(ui, "When", |ui| {
+            settings_row(ui, true, "Trigger", None, |ui| {
+                widgets::segmented(
+                    ui,
+                    &mut form.trigger,
+                    &[(TriggerKind::Manual, "Manually"), (TriggerKind::Schedule, "On a schedule"), (TriggerKind::Source, "Connector items")],
+                );
+            });
+            match form.trigger {
+                TriggerKind::Manual => {}
+                TriggerKind::Schedule => {
+                    let next = (form.schedule_mode != ScheduleMode::Every)
+                        .then(|| flow_core::schedule::Schedule::parse(&form.schedule_string()).ok())
+                        .flatten()
+                        .and_then(|s| s.next_after(chrono::Local::now()))
+                        .map(|n| format!("Next run: {}", widgets::when(n)));
+                    settings_row(ui, false, "Repeat", next.as_deref(), |ui| {
+                        // Right-to-left: the last control added appears first.
+                        match form.schedule_mode {
+                            ScheduleMode::Daily | ScheduleMode::Weekdays => {
+                                ui.add(TextEdit::singleline(&mut form.time).hint_text("09:00").desired_width(64.0));
+                            }
+                            ScheduleMode::Weekly => {
+                                ui.add(TextEdit::singleline(&mut form.time).hint_text("09:00").desired_width(64.0));
+                                ui.label("at");
+                                ComboBox::from_id_salt("weekday").selected_text(WEEKDAYS[form.weekday]).show_ui(ui, |ui| {
+                                    for (i, d) in WEEKDAYS.iter().enumerate() {
+                                        ui.selectable_value(&mut form.weekday, i, *d);
+                                    }
+                                });
+                            }
+                            ScheduleMode::Every => {
+                                ui.add(TextEdit::singleline(&mut form.interval).hint_text("1h, 30m, 2h30m").desired_width(100.0));
+                            }
+                            ScheduleMode::Custom => {
+                                ui.add(TextEdit::singleline(&mut form.custom_schedule).hint_text("0 9 * * 1-5  or  RRULE:…").desired_width(260.0));
+                            }
+                            ScheduleMode::Hourly => {}
                         }
-                        ScheduleMode::Weekly => {
-                            ui.add(TextEdit::singleline(&mut form.time).hint_text("09:00").desired_width(64.0));
-                            ui.label("at");
-                            ComboBox::from_id_salt("weekday").selected_text(WEEKDAYS[form.weekday]).show_ui(ui, |ui| {
-                                for (i, d) in WEEKDAYS.iter().enumerate() {
-                                    ui.selectable_value(&mut form.weekday, i, *d);
+                        ComboBox::from_id_salt("sched_mode").selected_text(form.schedule_mode.label()).show_ui(ui, |ui| {
+                            for m in ScheduleMode::ALL {
+                                ui.selectable_value(&mut form.schedule_mode, m, m.label());
+                            }
+                        });
+                    });
+                    settings_row(ui, false, "Catch up", Some("If the Mac was asleep at the scheduled time, run once on wake when it's at most this late."), |ui| {
+                        ui.add(TextEdit::singleline(&mut form.grace).hint_text("1h (default)").desired_width(120.0));
+                    });
+                }
+                TriggerKind::Source => {
+                    let sources: Vec<String> = registry
+                        .connectors
+                        .iter()
+                        .flat_map(|c| c.manifest.provides.sources.iter().map(move |s| format!("{}.{}", c.id(), s)))
+                        .collect();
+                    settings_row(ui, false, "Source", Some("The connector and source that produce items."), |ui| {
+                        ComboBox::from_id_salt("source")
+                            .selected_text(if form.source.is_empty() { "Choose…" } else { &form.source })
+                            .width(220.0)
+                            .show_ui(ui, |ui| {
+                                for s in &sources {
+                                    ui.selectable_value(&mut form.source, s.clone(), s);
+                                }
+                            });
+                    });
+                    settings_block(ui, false, "Filter", Some("Passed to the connector, e.g. label = claude, repo = me/web."), |ui| {
+                        let mut remove = None;
+                        for (i, row) in form.query.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.add(TextEdit::singleline(&mut row.key).hint_text("key").desired_width(140.0));
+                                ui.label("=");
+                                ui.add(TextEdit::singleline(&mut row.value).hint_text("value").desired_width(300.0));
+                                if ui.small_button("×").clicked() {
+                                    remove = Some(i);
                                 }
                             });
                         }
-                        ScheduleMode::Every => {
-                            ui.add(TextEdit::singleline(&mut form.interval).hint_text("1h, 30m, 2h30m").desired_width(100.0));
+                        if let Some(i) = remove {
+                            form.query.remove(i);
                         }
-                        ScheduleMode::Custom => {
-                            ui.add(TextEdit::singleline(&mut form.custom_schedule).hint_text("0 9 * * 1-5  or  RRULE:…").desired_width(260.0));
-                        }
-                        ScheduleMode::Hourly => {}
-                    }
-                    ComboBox::from_id_salt("sched_mode").selected_text(form.schedule_mode.label()).show_ui(ui, |ui| {
-                        for m in ScheduleMode::ALL {
-                            ui.selectable_value(&mut form.schedule_mode, m, m.label());
+                        ui.add_space(4.0);
+                        if ui.add(egui::Button::new("+ Add filter").min_size(egui::vec2(120.0, 32.0))).clicked() {
+                            form.query.push(QueryRow { key: String::new(), value: String::new() });
                         }
                     });
-                });
-                settings_row(ui, false, "Catch up", Some("If the Mac was asleep at the scheduled time, run once on wake when it's at most this late."), |ui| {
-                    ui.add(TextEdit::singleline(&mut form.grace).hint_text("1h (default)").desired_width(120.0));
+                    settings_row(ui, false, "Check every", Some("How often Flow asks the connector for new items."), |ui| {
+                        ui.add(TextEdit::singleline(&mut form.poll).hint_text("15m").desired_width(100.0));
+                    });
+                    settings_row(ui, false, "Existing items", Some("The first time, also run for items that already exist."), |ui| {
+                        widgets::toggle(ui, &mut form.backfill);
+                    });
+                    settings_row(ui, false, "Changed items", Some("Run again when an item changes."), |ui| {
+                        widgets::toggle(ui, &mut form.retrigger_on_change);
+                    });
+                }
+            }
+            if form.trigger != TriggerKind::Manual {
+                settings_row(ui, false, "Precheck", Some("Shell command run before each run. A non-zero exit skips the run."), |ui| {
+                    ui.add(TextEdit::singleline(&mut form.precheck).hint_text("optional, e.g. gh auth status").desired_width(300.0));
                 });
             }
-            TriggerKind::Source => {
-                let sources: Vec<String> = registry
-                    .connectors
-                    .iter()
-                    .flat_map(|c| c.manifest.provides.sources.iter().map(move |s| format!("{}.{}", c.id(), s)))
-                    .collect();
-                settings_row(ui, false, "Source", Some("The connector and source that produce items."), |ui| {
-                    ComboBox::from_id_salt("source")
-                        .selected_text(if form.source.is_empty() { "Choose…" } else { &form.source })
-                        .width(220.0)
-                        .show_ui(ui, |ui| {
-                            for s in &sources {
-                                ui.selectable_value(&mut form.source, s.clone(), s);
-                            }
-                        });
-                });
-                settings_block(ui, false, "Filter", Some("Passed to the connector, e.g. label = claude, repo = me/web."), |ui| {
-                    let mut remove = None;
-                    for (i, row) in form.query.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.add(TextEdit::singleline(&mut row.key).hint_text("key").desired_width(140.0));
-                            ui.label("=");
-                            ui.add(TextEdit::singleline(&mut row.value).hint_text("value").desired_width(300.0));
-                            if ui.small_button("×").clicked() {
-                                remove = Some(i);
-                            }
-                        });
-                    }
-                    if let Some(i) = remove {
-                        form.query.remove(i);
-                    }
-                    ui.add_space(4.0);
-                    if ui.add(egui::Button::new("+ Add filter").min_size(egui::vec2(120.0, 32.0))).clicked() {
-                        form.query.push(QueryRow { key: String::new(), value: String::new() });
-                    }
-                });
-                settings_row(ui, false, "Check every", Some("How often Flow asks the connector for new items."), |ui| {
-                    ui.add(TextEdit::singleline(&mut form.poll).hint_text("15m").desired_width(100.0));
-                });
-                settings_row(ui, false, "Existing items", Some("The first time, also run for items that already exist."), |ui| {
-                    widgets::toggle(ui, &mut form.backfill);
-                });
-                settings_row(ui, false, "Changed items", Some("Run again when an item changes."), |ui| {
-                    widgets::toggle(ui, &mut form.retrigger_on_change);
-                });
-            }
-        }
-        if form.trigger != TriggerKind::Manual {
-            settings_row(ui, false, "Precheck", Some("Shell command run before each run. A non-zero exit skips the run."), |ui| {
-                ui.add(TextEdit::singleline(&mut form.precheck).hint_text("optional, e.g. gh auth status").desired_width(300.0));
-            });
-        }
+        });
 
         // Where.
-        settings_section(ui, "Where");
-        let projects_desc = match form.projects_mode {
-            ProjectsMode::All => format!("Runs in every project ({}).", project_names.join(", ")),
-            ProjectsMode::Selected => "Runs in the projects you pick.".to_string(),
-            ProjectsMode::Route => "Rendered per item; matches a project name or a project's GitHub repo.".to_string(),
-        };
-        settings_row(ui, true, "Projects", Some(&projects_desc), |ui| {
-            widgets::segmented(
-                ui,
-                &mut form.projects_mode,
-                &[(ProjectsMode::All, "All"), (ProjectsMode::Selected, "Selected"), (ProjectsMode::Route, "Match the item")],
-            );
-        });
-        match form.projects_mode {
-            ProjectsMode::All => {}
-            ProjectsMode::Selected => {
-                settings_block(ui, false, "Selected projects", None, |ui| {
-                    if project_names.is_empty() {
-                        ui.weak("No projects yet — add one under Projects.");
-                    } else {
-                        // Keep projects that no longer exist visible so they can be removed.
-                        let mut options = project_names.clone();
-                        for s in &form.selected_projects {
-                            if !options.contains(s) {
-                                options.push(s.clone());
+        settings_section(ui, "Where", |ui| {
+            let projects_desc = match form.projects_mode {
+                ProjectsMode::All => format!("Runs in every project ({}).", project_names.join(", ")),
+                ProjectsMode::Selected => "Runs in the projects you pick.".to_string(),
+                ProjectsMode::Route => "Rendered per item; matches a project name or a project's GitHub repo.".to_string(),
+            };
+            settings_row(ui, true, "Projects", Some(&projects_desc), |ui| {
+                widgets::segmented(
+                    ui,
+                    &mut form.projects_mode,
+                    &[(ProjectsMode::All, "All"), (ProjectsMode::Selected, "Selected"), (ProjectsMode::Route, "Match the item")],
+                );
+            });
+            match form.projects_mode {
+                ProjectsMode::All => {}
+                ProjectsMode::Selected => {
+                    settings_block(ui, false, "Selected projects", None, |ui| {
+                        if project_names.is_empty() {
+                            ui.weak("No projects yet — add one under Projects.");
+                        } else {
+                            // Keep projects that no longer exist visible so they can be removed.
+                            let mut options = project_names.clone();
+                            for s in &form.selected_projects {
+                                if !options.contains(s) {
+                                    options.push(s.clone());
+                                }
                             }
+                            widgets::multi_select(ui, "projects", &mut form.selected_projects, &options, &mut form.project_search, "Select projects…");
                         }
-                        widgets::multi_select(ui, "projects", &mut form.selected_projects, &options, &mut form.project_search, "Select projects…");
-                    }
-                });
-            }
-            ProjectsMode::Route => {
-                settings_row(ui, false, "Route", None, |ui| {
-                    ui.add(TextEdit::singleline(&mut form.route).hint_text("{{ item.repo }}").desired_width(300.0));
-                });
-            }
-        }
-
-        // Claude.
-        settings_section(ui, "Claude");
-        let usable: Vec<String> = registry
-            .connectors
-            .iter()
-            .filter(|c| !c.manifest.provides.skills.is_empty() || c.manifest.provides.mcp)
-            .map(|c| c.id().to_string())
-            .collect();
-        settings_row(ui, true, "Connectors", Some("Their skills and MCP servers are available during the run. Mention a skill in the prompt to use it."), |ui| {
-            if usable.is_empty() {
-                ui.weak("none with skills or MCP");
-            }
-            for id in usable.iter().rev() {
-                let mut on = form.uses.contains(id);
-                if ui.checkbox(&mut on, id).changed() {
-                    if on {
-                        form.uses.push(id.clone());
-                    } else {
-                        form.uses.retain(|x| x != id);
-                    }
+                    });
+                }
+                ProjectsMode::Route => {
+                    settings_row(ui, false, "Route", None, |ui| {
+                        ui.add(TextEdit::singleline(&mut form.route).hint_text("{{ item.repo }}").desired_width(300.0));
+                    });
                 }
             }
         });
-        settings_row(ui, false, "Model", None, |ui| {
-            const CUSTOM: &str = "\u{0}custom";
-            if form.custom_model {
-                ui.add(TextEdit::singleline(&mut form.model).hint_text("e.g. claude-sonnet-5-5").desired_width(190.0));
-            }
-            let opts: Vec<(String, &str)> = MODELS.iter().map(|(v, l)| (v.to_string(), *l)).collect();
-            let mut choice = if form.custom_model { CUSTOM.to_string() } else { form.model.clone() };
-            if widgets::segmented(ui, &mut choice, &opts) {
-                form.custom_model = choice == CUSTOM;
-                form.model = if form.custom_model { String::new() } else { choice };
-            }
-        });
-        settings_row(ui, false, "Budget", Some("Stop a run when it has spent this much."), |ui| {
-            ui.add_enabled(form.budget_enabled, egui::DragValue::new(&mut form.budget).prefix("$").speed(0.1).range(0.05..=500.0).max_decimals(2));
-            widgets::toggle(ui, &mut form.budget_enabled);
-        });
-        settings_row(ui, false, "Timeout", Some("Stop a run that takes longer than this."), |ui| {
-            ui.add(TextEdit::singleline(&mut form.timeout).hint_text("60m (default)").desired_width(120.0));
-        });
-        settings_row(ui, false, "Isolation", Some("Strict runs the whole Claude process in a sandbox with a network proxy."), |ui| {
-            widgets::segmented(ui, &mut form.isolation, &[(IsolationMode::Standard, "Standard"), (IsolationMode::Strict, "Strict")]);
-        });
-        settings_row(ui, false, "Session", Some("Continue resumes the previous session in the same worktree."), |ui| {
-            widgets::segmented(ui, &mut form.session, &[(SessionMode::Fresh, "Fresh each run"), (SessionMode::Reuse, "Continue previous")]);
-        });
-        settings_row(ui, false, "Custom tool allowlist", Some("Replace the default tools Claude may use."), |ui| {
-            widgets::toggle(ui, &mut form.custom_tools);
-        });
-        if form.custom_tools {
-            settings_block(ui, false, "Allowed tools", Some("One permission rule per line."), |ui| {
-                widgets::lines_edit(ui, &mut form.allowed_tools, "Read\nEdit\nBash(pnpm test:*)", 6);
+
+        // Claude.
+        settings_section(ui, "Claude", |ui| {
+            settings_row(ui, true, "Model", None, |ui| {
+                const CUSTOM: &str = "\u{0}custom";
+                if form.custom_model {
+                    ui.add(TextEdit::singleline(&mut form.model).hint_text("e.g. claude-sonnet-5-5").desired_width(190.0));
+                }
+                let opts: Vec<(String, &str)> = MODELS.iter().map(|(v, l)| (v.to_string(), *l)).collect();
+                let mut choice = if form.custom_model { CUSTOM.to_string() } else { form.model.clone() };
+                if widgets::segmented(ui, &mut choice, &opts) {
+                    form.custom_model = choice == CUSTOM;
+                    form.model = if form.custom_model { String::new() } else { choice };
+                }
             });
-        }
-        settings_block(ui, false, "Denied tools", Some("One permission rule per line."), |ui| {
-            widgets::lines_edit(ui, &mut form.denied_tools, "Bash(rm:*)", 2);
-        });
-        settings_block(ui, false, "Extra network domains", Some("Added to the global and project allowlists for this automation."), |ui| {
-            widgets::lines_edit(ui, &mut form.allowed_domains, "registry.npmjs.org", 2);
-        });
-        settings_block(ui, false, "Extra system prompt", None, |ui| {
-            ui.add(TextEdit::multiline(&mut form.system_prompt).desired_rows(2).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)));
+            settings_row(ui, false, "Budget", Some("Stop a run when it has spent this much. 0 means no limit."), |ui| {
+                ui.add(egui::DragValue::new(&mut form.budget).prefix("$").speed(0.1).range(0.0..=500.0).max_decimals(2));
+            });
+            settings_row(ui, false, "Timeout", Some("Stop a run that takes longer than this."), |ui| {
+                ui.add(TextEdit::singleline(&mut form.timeout).hint_text("60m (default)").desired_width(120.0));
+            });
+            settings_row(ui, false, "Isolation", Some("Strict runs the whole Claude process in a sandbox with a network proxy."), |ui| {
+                widgets::segmented(ui, &mut form.isolation, &[(IsolationMode::Standard, "Standard"), (IsolationMode::Strict, "Strict")]);
+            });
+            settings_row(ui, false, "Session", Some("Continue resumes the previous session in the same worktree."), |ui| {
+                widgets::segmented(ui, &mut form.session, &[(SessionMode::Fresh, "Fresh each run"), (SessionMode::Reuse, "Continue previous")]);
+            });
+            settings_row(ui, false, "Custom tool allowlist", Some("Replace the default tools Claude may use."), |ui| {
+                widgets::toggle(ui, &mut form.custom_tools);
+            });
+            if form.custom_tools {
+                settings_block(ui, false, "Allowed tools", Some("One permission rule per line."), |ui| {
+                    widgets::lines_edit(ui, &mut form.allowed_tools, "Read\nEdit\nBash(pnpm test:*)", 6);
+                });
+            }
+            settings_block(ui, false, "Denied tools", Some("One permission rule per line."), |ui| {
+                widgets::lines_edit(ui, &mut form.denied_tools, "Bash(rm:*)", 2);
+            });
+            settings_block(ui, false, "Extra network domains", Some("Added to the global and project allowlists for this automation."), |ui| {
+                widgets::lines_edit(ui, &mut form.allowed_domains, "registry.npmjs.org", 2);
+            });
+            settings_block(ui, false, "Extra system prompt", None, |ui| {
+                ui.add(TextEdit::multiline(&mut form.system_prompt).desired_rows(2).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)));
+            });
         });
 
         // After.
-        settings_section(ui, "After the run");
-        settings_row(
-            ui,
-            true,
-            "Pull request",
-            Some("Claude writes the title and description with the flow-pr skill; Flow pushes the branch and opens the PR with your gh login."),
-            |ui| {
-                widgets::toggle(ui, &mut form.pull_request);
-            },
-        );
-        if form.pull_request {
-            settings_row(ui, false, "Open as draft", None, |ui| {
-                widgets::toggle(ui, &mut form.pr_draft);
+        settings_section(ui, "After the run", |ui| {
+            settings_row(
+                ui,
+                true,
+                "Pull request",
+                Some("Claude writes the title and description with the flow-pr skill; Flow pushes the branch and opens the PR with your gh login."),
+                |ui| {
+                    widgets::toggle(ui, &mut form.pull_request);
+                },
+            );
+            if form.pull_request {
+                settings_row(ui, false, "Open as draft", None, |ui| {
+                    widgets::toggle(ui, &mut form.pr_draft);
+                });
+            }
+            settings_row(ui, false, "Worktree", Some("What to do with the run's worktree afterwards."), |ui| {
+                widgets::segmented(ui, &mut form.cleanup, &[(Cleanup::KeepIfChanged, "Keep if changed"), (Cleanup::Keep, "Always keep"), (Cleanup::Delete, "Delete")]);
             });
-        }
-        settings_row(ui, false, "Worktree", Some("What to do with the run's worktree afterwards."), |ui| {
-            widgets::segmented(ui, &mut form.cleanup, &[(Cleanup::KeepIfChanged, "Keep if changed"), (Cleanup::Keep, "Always keep"), (Cleanup::Delete, "Delete")]);
         });
-        let actions: Vec<String> = registry
-            .connectors
-            .iter()
-            .flat_map(|c| c.manifest.provides.actions.iter().map(move |a| format!("{}.{}", c.id(), a)))
-            .collect();
-        for (label, desc, rows, salt) in [
-            ("On success", "Connector actions to run when the run succeeds.", &mut form.on_success, "succ"),
-            ("On failure", "Connector actions to run when the run fails.", &mut form.on_failure, "fail"),
-        ] {
-            settings_block(ui, false, label, Some(desc), |ui| {
-                let mut remove = None;
-                for (i, row) in rows.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        ComboBox::from_id_salt((salt, i))
-                            .selected_text(if row.target.is_empty() { "Action…" } else { &row.target })
-                            .width(180.0)
-                            .show_ui(ui, |ui| {
-                                for a in &actions {
-                                    ui.selectable_value(&mut row.target, a.clone(), a);
-                                }
-                            });
-                        ui.add(TextEdit::singleline(&mut row.args).hint_text("text, or JSON like {\"draft\": true}").desired_width(380.0));
-                        if ui.small_button("×").clicked() {
-                            remove = Some(i);
-                        }
-                    });
-                }
-                if let Some(i) = remove {
-                    rows.remove(i);
-                }
-                ui.add_space(6.0);
-                if ui.add(egui::Button::new("+ Add action").min_size(egui::vec2(130.0, 32.0))).clicked() {
-                    rows.push(ActionRow::default());
-                }
-            });
-        }
 
         // Prompt.
-        settings_section(ui, "Prompt");
-        settings_block(ui, true, "Instructions for Claude", Some("Variables are filled in for each run."), |ui| {
-            ui.add(
-                TextEdit::multiline(&mut form.prompt)
-                    .desired_rows(10)
-                    .desired_width(f32::INFINITY)
-                    .font(egui::TextStyle::Monospace)
-                    .margin(egui::Margin::symmetric(10, 8)),
-            );
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.weak("Insert:");
-                for v in ["{{ item.title }}", "{{ item.body }}", "{{ item.url }}", "{{ project.name }}", "{{ run.branch }}", "{{ now }}"] {
-                    if ui.small_button(v).clicked() {
-                        form.prompt.push_str(v);
+        settings_section(ui, "Prompt", |ui| {
+            settings_block(ui, true, "Instructions for Claude", Some("Variables are filled in for each run."), |ui| {
+                ui.add(
+                    TextEdit::multiline(&mut form.prompt)
+                        .desired_rows(10)
+                        .desired_width(f32::INFINITY)
+                        .font(egui::TextStyle::Monospace)
+                        .margin(egui::Margin::symmetric(10, 8)),
+                );
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak("Insert:");
+                    for v in ["{{ item.title }}", "{{ item.body }}", "{{ item.url }}", "{{ project.name }}", "{{ run.branch }}", "{{ now }}"] {
+                        if ui.small_button(v).clicked() {
+                            form.prompt.push_str(v);
+                        }
                     }
-                }
+                });
             });
         });
 
@@ -468,7 +416,7 @@ impl FlowApp {
             if let Some(db) = env.as_ref().and_then(|e| e.db().ok()) {
                 let runs = db.list_runs(&RunFilter { automation: Some(form.name.clone()), limit: Some(10), ..Default::default() }).unwrap_or_default();
                 if !runs.is_empty() {
-                    settings_section(ui, "Recent runs");
+                    section_title(ui, "Recent runs");
                     if let Some(id) = self.runs_table(ui, &runs, false) {
                         self.form = Some((path, form));
                         self.open_run(&id);

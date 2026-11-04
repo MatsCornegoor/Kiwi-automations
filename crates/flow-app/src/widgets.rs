@@ -47,7 +47,7 @@ pub const LIGHT: Pal = Pal {
 pub const DARK: Pal = Pal {
     bg: hex(0x09090b),
     fg: hex(0xfafafa),
-    card: hex(0x0c0c0e),
+    card: hex(0x111113),
     muted: hex(0x27272a),
     muted_fg: hex(0xa1a1aa),
     border: hex(0x27272a),
@@ -429,7 +429,7 @@ pub fn multi_select(
 ) -> bool {
     let p = pal(ui);
     let mut changed = false;
-    let width = 480.0_f32.min(ui.available_width());
+    let width = ui.available_width();
     let mut remove = None;
 
     // The field. Its click sense sits below the tags, so their × still works.
@@ -439,7 +439,8 @@ pub fn multi_select(
             .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin { left: 8, right: 32, top: 5, bottom: 5 })
             .show(ui, |ui| {
-                ui.set_width(width - 40.0);
+                // Margins (8 + 32) and the 1px border on each side.
+                ui.set_width(width - 42.0);
                 ui.set_min_height(22.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
@@ -543,11 +544,44 @@ pub fn multi_select(
 
 // ---- settings list ----------------------------------------------------------
 
-/// A settings section title.
-pub fn settings_section(ui: &mut Ui, title: &str) {
-    ui.add_space(44.0);
-    ui.label(RichText::new(title).size(17.0).family(semibold()).color(pal(ui).fg));
-    ui.add_space(8.0);
+/// Space above each section, so sections read as separate groups.
+const SECTION_GAP: f32 = 40.0;
+/// Vertical padding of a row inside a section.
+const ROW_PAD: f32 = 16.0;
+
+/// A section heading on its own (for content that brings its own card).
+pub fn section_title(ui: &mut Ui, title: &str) {
+    ui.add_space(SECTION_GAP);
+    ui.label(RichText::new(title).size(15.0).family(semibold()).color(pal(ui).fg));
+    ui.add_space(10.0);
+}
+
+/// A settings section: a heading above a bordered group holding its rows.
+pub fn settings_section<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    section_title(ui, title);
+    let p = pal(ui);
+    Frame::new()
+        .fill(p.card)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(20, 0))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            add(ui)
+        })
+        .inner
+}
+
+/// Bottom padding of a row; the item spacing after its content already
+/// counts towards it, so rows are as tall below their content as above.
+fn row_end(ui: &mut Ui) {
+    ui.add_space(ROW_PAD - ui.spacing().item_spacing.y);
+}
+
+/// Divider between rows inside a section.
+fn row_divider(ui: &mut Ui) {
+    let y = ui.cursor().top();
+    ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, pal(ui).border));
 }
 
 /// One settings row: title (and optional muted description) on the left,
@@ -555,11 +589,9 @@ pub fn settings_section(ui: &mut Ui, title: &str) {
 pub fn settings_row<R>(ui: &mut Ui, first: bool, title: &str, desc: Option<&str>, control: impl FnOnce(&mut Ui) -> R) -> R {
     let p = pal(ui);
     if !first {
-        let y = ui.cursor().top();
-        let x = ui.max_rect().x_range();
-        ui.painter().hline(x, y, Stroke::new(1.0, p.border));
+        row_divider(ui);
     }
-    ui.add_space(14.0);
+    ui.add_space(ROW_PAD);
     let r = ui
         .horizontal(|ui| {
             ui.vertical(|ui| {
@@ -576,7 +608,7 @@ pub fn settings_row<R>(ui: &mut Ui, first: bool, title: &str, desc: Option<&str>
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control).inner
         })
         .inner;
-    ui.add_space(14.0);
+    row_end(ui);
     r
 }
 
@@ -638,16 +670,15 @@ pub fn theme_switch(ui: &mut Ui, value: &mut egui::ThemePreference) -> bool {
 pub fn settings_block<R>(ui: &mut Ui, first: bool, title: &str, desc: Option<&str>, content: impl FnOnce(&mut Ui) -> R) -> R {
     let p = pal(ui);
     if !first {
-        let y = ui.cursor().top();
-        ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, p.border));
+        row_divider(ui);
     }
-    ui.add_space(14.0);
+    ui.add_space(ROW_PAD);
     ui.label(RichText::new(title).size(14.5).color(p.fg));
     if let Some(d) = desc {
         ui.add(egui::Label::new(RichText::new(d).size(13.0).color(p.muted_fg)).wrap());
     }
-    ui.add_space(6.0);
+    ui.add_space(10.0);
     let r = content(ui);
-    ui.add_space(14.0);
+    row_end(ui);
     r
 }
