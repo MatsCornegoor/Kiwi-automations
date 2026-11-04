@@ -587,6 +587,8 @@ impl eframe::App for FlowApp {
                     area = area.vertical_scroll_offset(px);
                 }
                 area.show(ui, |ui| {
+                    // Keep cards clear of the overlay scrollbar.
+                    ui.set_max_width(ui.available_width() - 14.0);
                     match self.page.clone() {
                         Page::Automations => self.page_automations(ui),
                         Page::Automation(_) => self.page_automation_form(ui),

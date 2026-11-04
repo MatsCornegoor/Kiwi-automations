@@ -254,7 +254,7 @@ impl FlowApp {
                 return;
             }
             let st = &mut self.connectors;
-            Grid::new(("settings", &id)).num_columns(2).spacing([18.0, 10.0]).show(ui, |ui| {
+            ui.vertical(|ui| {
                 for s in &m.settings {
                     let label = s.label.clone().unwrap_or_else(|| s.key.clone());
                     field_label(ui, &format!("{label}{}", if s.required { " *" } else { "" }), s.help.as_deref());

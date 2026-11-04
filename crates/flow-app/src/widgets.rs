@@ -258,19 +258,15 @@ pub fn section(ui: &mut Ui, title: &str) {
     ui.add_space(4.0);
 }
 
-/// Label column for forms, aligned to the top of its row. egui grids centre
-/// cells vertically, so the label reserves its width and paints its text at
-/// the row's top edge (the cell cursor), level with the first line of the
-/// input next to it.
+/// A form label, placed above its field (shadcn style). Hover shows `help`.
 pub fn field_label(ui: &mut Ui, text: &str, help: Option<&str>) {
-    let color = pal(ui).fg;
-    let galley = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::new(14.0, medium()), color);
-    let top_left = ui.cursor().min;
-    ui.allocate_exact_size(egui::vec2(galley.size().x, 1.0), egui::Sense::hover());
-    let text_rect = egui::Rect::from_min_size(egui::pos2(top_left.x, top_left.y + 7.0), galley.size());
-    ui.painter().galley(text_rect.min, galley, color);
+    let first = ui.min_rect().height() < 1.0;
+    if !first {
+        ui.add_space(8.0);
+    }
+    let r = ui.label(RichText::new(text).family(medium()).color(pal(ui).fg));
     if let Some(h) = help {
-        ui.interact(text_rect, ui.scope_id().with(("field_label", text)), egui::Sense::hover()).on_hover_text(h);
+        r.on_hover_text(h);
     }
 }
 
