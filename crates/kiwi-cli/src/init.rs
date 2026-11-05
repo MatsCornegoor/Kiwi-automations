@@ -69,7 +69,8 @@ pub fn run_quiet(config_dir: &Path, force: bool) -> Result<Vec<String>> {
     let mut out = vec![];
     std::fs::create_dir_all(config_dir)?;
     let cfg_file = config_dir.join("kiwi.toml");
-    if cfg_file.exists() {
+    let fresh = !cfg_file.exists();
+    if !fresh {
         out.push(format!("kept      {}", cfg_file.display()));
     } else {
         std::fs::write(&cfg_file, DEFAULT_CONFIG)?;
@@ -82,10 +83,13 @@ pub fn run_quiet(config_dir: &Path, force: bool) -> Result<Vec<String>> {
         let written = builtin::install(b, &paths.connectors_dir(), force)?;
         out.push(format!("{}  connector {}", if written { "installed" } else { "kept     " }, b.id));
     }
-    for (name, text) in [("example-daily.md", EXAMPLE_AUTOMATION), ("example-github.md", EXAMPLE_GITHUB)] {
+    // Examples only for a new setup, so refreshing connectors (`--force`)
+    // never brings back automations you deleted.
+    let examples: &[(&str, &str)] = if fresh { &[("example-daily.md", EXAMPLE_AUTOMATION), ("example-github.md", EXAMPLE_GITHUB)] } else { &[] };
+    for (name, text) in examples {
         let p = paths.automations_dir().join(name);
         if !p.exists() {
-            std::fs::write(&p, text)?;
+            std::fs::write(&p, *text)?;
             out.push(format!("created   {}", p.display()));
         }
     }

@@ -18,7 +18,7 @@ trigger:
                                      #   weekly fri 17:00 | "0 9 * * 1-5" | "RRULE:FREQ=WEEKLY;BYDAY=TU"
   backfill: true                     # first poll also runs existing items
 retrigger: never                     # never | on-change (item rev changed)
-projects: [webshop, api]             # or "*", or `route: "{{ item.repo }}"` (matches a project's repo or name)
+projects: [webshop, api]             # or "*", or a `route` (see "Routing items to projects")
 precheck: "gh auth status"           # non-zero exit → run recorded as skipped
 missed_run_grace: 2h                 # after sleep: fire the latest missed occurrence once if within grace
 session: fresh                       # fresh | reuse (resume the previous session in its worktree)
@@ -42,6 +42,8 @@ no_changes: succeed                  # succeed | skip | fail — when Claude mad
 retry:                               # run failed runs again
   max: 2
   delay: 1m                          # doubles per attempt
+on_start:                            # when the run starts (after the precheck)
+  - github.label: { labels: [in-progress] }
 on_success:
   - github.comment: "Draft fix: {{ run.pr_url }}"
 on_failure:
@@ -54,9 +56,35 @@ enabled: false
 {{ item.body }}
 ```
 
-Templates can use `item.*` (the connector's fields plus `id` and `rev`), `project.name/base/repo`, `run.id/branch/worktree/status/changed/pushed/result/cost_usd/attempt/retry_of/pr_url`, `automation.name` and `now`.
+Templates can use:
+- `item.*`: the connector's fields plus `id` and `rev`, including fields added by `enrich`, such as `item.comments_text` for GitHub and Todoist.
+- `project.name`, `project.base` and `project.repo`.
+- `run.id`, `branch`, `worktree`, `status`, `changed`, `pushed`, `result`, `cost_usd`, `attempt`, `retry_of` and `pr_url`.
+- After the run: `run.commits`, `run.changed_files` and `run.diff_stat`.
+- `actions.<connector>.<action>.*`: results of actions that already ran. The prompt sees `on_start` results; `on_success` and `on_failure` see everything before them.
+- `automation.name` and `now`.
+
+The `query` and action args are checked against the fields the connector declares (`connector_get` shows them under `sources` and `actions`). Use `connector_choices` with `context: "source.<name>"` or `"action.<name>"` to fill select fields by name, for example Todoist labels or GitHub repos.
 
 Runs never write to protected branches (`protected_branches` in kiwi.toml, plus each project's base branch). Kiwi pushes only the run's own `kiwi/<automation>/<id>` branch, and Claude can't push or merge itself, so `pull_request` is the way to get work onto GitHub.
+
+## Routing items to projects
+
+With a source, each item can go to its own project. Use `route` instead of `projects`:
+
+- **A mapping** from one item field to projects. Use this when the item doesn't name a repo itself, like Todoist tasks. `label` is only for display. Matching is on `value`, ignoring case. Items whose value has no rule go to `otherwise`, or are skipped when it's left out. A skipped item shows up once in the run history and runs as soon as a rule covers it.
+
+  ```yaml
+  route:
+    field: project_id
+    map:
+      - { value: 6cqCW2H23RGPCVFP, label: The Youth - APP, project: app-heartheyouth }
+      - { value: 6hvfqgvrpJ6vf28m, label: Brandbook, project: product-brand-book }
+    otherwise: website                 # optional
+  ```
+
+  Get the values with `connector_choices` (e.g. `id: todoist, field: project_id` lists the Todoist projects with their names). Fields that support it are listed under `item_fields` in `connectors_list`. Always map by name with the user; never guess IDs.
+- **A template** that renders to a project name or to a project's `repo`: `route: "{{ item.repo }}"`. This is how GitHub items find their project.
 
 ## Triggers
 

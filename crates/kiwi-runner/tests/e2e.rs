@@ -234,6 +234,44 @@ fn never_pushes_to_a_protected_branch() {
 }
 
 #[test]
+fn on_start_outputs_and_changes_reach_actions() {
+    let extra = "on_start:\n  - rec.start: \"go\"\non_success:\n  - rec.done: \"start said {{ actions.rec.start.n }}; files {{ run.changed_files | join(',') }}\"\n";
+    let (dir, env, _) = setup("keep", extra);
+    // A connector that records each act request and answers start with {"n": 7}.
+    let conn = env.paths.connectors_dir().join("rec");
+    std::fs::create_dir_all(&conn).unwrap();
+    std::fs::write(conn.join("connector.toml"), "id = \"rec\"\ncommand = \"run.sh\"\n[provides]\nactions = [\"start\", \"done\"]\n").unwrap();
+    std::fs::write(
+        conn.join("run.sh"),
+        "#!/bin/sh\nread line\necho \"$line\" >> acts.log\ncase \"$line\" in\n  *'\"action\":\"start\"'*) echo '{\"ok\":true,\"result\":{\"n\":7}}' ;;\n  *) echo '{\"ok\":true,\"result\":null}' ;;\nesac\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(conn.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The prompt can use on_start results too.
+    let auto = env.paths.automations_dir().join("demo.md");
+    let text = std::fs::read_to_string(&auto).unwrap().replace("Do {{ project.name }} work.", "Do work (start: {{ actions.rec.start.n }}).");
+    std::fs::write(&auto, text).unwrap();
+    let env = Env::load(env.paths.config_dir.clone()).unwrap();
+    let a = Automation::load(&auto).unwrap();
+
+    let run = run_once(&env, &a);
+    assert_eq!(run.status, RunStatus::Succeeded, "{:?}", run.reason);
+    let prompt = std::fs::read_to_string(env.paths.run_dir(&run.id).join("prompt.md")).unwrap();
+    assert!(prompt.contains("Do work (start: 7)"), "{prompt}");
+    let acts: Vec<serde_json::Value> =
+        std::fs::read_to_string(conn.join("acts.log")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(acts.len(), 2);
+    assert_eq!(acts[0]["action"], "start");
+    let done = &acts[1];
+    assert_eq!(done["args"], "start said 7; files CHANGED.md");
+    assert_eq!(done["run"]["changed_files"][0], "CHANGED.md");
+    assert_eq!(done["run"]["commits"][0]["subject"], "fake change");
+    assert!(done["run"]["diff"].as_str().unwrap().contains("CHANGED.md"));
+    drop(dir);
+}
+
+#[test]
 fn no_changes_policy() {
     let (dir, env, a) = setup("keep", "");
     with_claude(&dir, FAKE_CLAUDE_NOOP);

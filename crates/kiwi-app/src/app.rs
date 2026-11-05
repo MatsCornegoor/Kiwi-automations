@@ -41,6 +41,8 @@ pub enum Msg {
     Triggered { automation: String, runs: Vec<String> },
     Ping(String, Result<u32, String>),
     TestFetch(String, Result<Vec<kiwi_connector_sdk::Item>, String>),
+    /// Values of a connector's item field: (connector, field, result).
+    Choices(String, String, Result<Vec<kiwi_connector_sdk::Choice>, String>),
     Tray(TrayMsg),
 }
 
@@ -67,6 +69,9 @@ pub struct RunView {
 pub struct KiwiApp {
     /// The sidebar logo, rendered once.
     logo: Option<egui::TextureHandle>,
+    /// Item field values fetched from connectors for route mappings, keyed
+    /// by (connector, field). `None` while loading.
+    pub choices: std::collections::HashMap<(String, String), Option<Result<Vec<kiwi_connector_sdk::Choice>, String>>>,
     pub config_dir: PathBuf,
     pub env: Option<Env>,
     pub env_error: Option<String>,
@@ -137,6 +142,7 @@ impl KiwiApp {
 
         let mut app = KiwiApp {
             logo: None,
+            choices: Default::default(),
             config_dir: opts.config_dir,
             env,
             env_error,
@@ -352,6 +358,9 @@ impl KiwiApp {
                     self.connectors.ping.insert(id, r);
                 }
                 Msg::TestFetch(id, r) => self.connectors.test_result = Some((id, r)),
+                Msg::Choices(c, f, r) => {
+                    self.choices.insert((c, f), Some(r));
+                }
                 Msg::Tray(t) => match t {
                     TrayMsg::Open => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));

@@ -15,3 +15,76 @@ help = "In Todoist: Settings > Integrations > Developer."
 sources = ["tasks"]
 actions = ["comment", "close", "label", "update"]
 skills = ["do-task"]
+
+# Automations can map tasks to projects by their Todoist project.
+[[item_fields]]
+key = "project_id"
+label = "Todoist project"
+choices = true
+
+[sources.tasks]
+label = "Tasks"
+enrich = true                      # adds the task's comments (item.comments_text)
+[[sources.tasks.fields]]
+key = "label"
+label = "Label"
+kind = "select"
+choices = true
+help = "Only tasks with this label."
+[[sources.tasks.fields]]
+key = "project_id"
+label = "Project"
+kind = "select"
+choices = true
+[[sources.tasks.fields]]
+key = "section_id"
+label = "Section"
+kind = "select"
+choices = true
+depends_on = ["project_id"]
+[[sources.tasks.fields]]
+key = "filter"
+label = "Todoist filter"
+placeholder = "today & #Work"
+help = "A Todoist filter query; replaces the fields above (and always fetches everything)."
+[[sources.tasks.fields]]
+key = "limit"
+label = "Max tasks"
+kind = "number"
+default = 50
+
+[actions.comment]
+label = "Comment"
+text_arg = "content"
+[[actions.comment.fields]]
+key = "content"
+label = "Comment"
+kind = "textarea"
+required = true
+
+[actions.close]
+label = "Complete the task"
+
+[actions.label]
+label = "Add or remove labels"
+text_arg = "add"
+[[actions.label.fields]]
+key = "add"
+label = "Add"
+kind = "multi"
+choices = true
+[[actions.label.fields]]
+key = "remove"
+label = "Remove"
+kind = "multi"
+choices = true
+
+[actions.update]
+label = "Update the task"
+[[actions.update.fields]]
+key = "content"
+label = "Title"
+[[actions.update.fields]]
+key = "description"
+label = "Description"
+kind = "textarea"

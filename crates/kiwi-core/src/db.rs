@@ -82,6 +82,9 @@ fn one() -> u32 {
 }
 
 /// Outcome of offering an item to the dedupe table.
+/// Stored instead of a revision for items no route matched (see [`Db::mark_unrouted`]).
+const UNROUTED: &str = "\u{0}unrouted";
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Seen {
     New,
@@ -118,6 +121,11 @@ CREATE TABLE IF NOT EXISTS seen (
   first_seen TEXT NOT NULL,
   last_seen TEXT NOT NULL,
   PRIMARY KEY (automation, item_id)
+);
+CREATE TABLE IF NOT EXISTS cursors (
+  automation TEXT PRIMARY KEY,
+  key TEXT NOT NULL,
+  cursor TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS automation_state (
   automation TEXT PRIMARY KEY,
@@ -230,9 +238,57 @@ impl Db {
                     "UPDATE seen SET rev = ?3, last_seen = ?4 WHERE automation = ?1 AND item_id = ?2",
                     params![automation, item_id, rev, now],
                 )?;
-                Ok(if old == rev { Seen::Unchanged } else { Seen::Changed })
+                Ok(if old == UNROUTED {
+                    Seen::New
+                } else if old == rev {
+                    Seen::Unchanged
+                } else {
+                    Seen::Changed
+                })
             }
         }
+    }
+
+    /// Mark a seen item as not routed to any project yet: it stays seen (the
+    /// first-poll baseline holds), but counts as new again next time, so it
+    /// runs once a route covers it.
+    pub fn mark_unrouted(&self, automation: &str, item_id: &str) -> Result<()> {
+        self.conn.execute("UPDATE seen SET rev = ?3 WHERE automation = ?1 AND item_id = ?2", params![automation, item_id, UNROUTED])?;
+        Ok(())
+    }
+
+    /// The connector's cursor from the last poll, if it was for `key` (the
+    /// source and query it was fetched with).
+    pub fn cursor(&self, automation: &str, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT cursor FROM cursors WHERE automation = ?1 AND key = ?2", params![automation, key], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// Store (or with `None`, clear) the cursor for the next poll.
+    pub fn set_cursor(&self, automation: &str, key: &str, cursor: Option<&str>) -> Result<()> {
+        match cursor {
+            Some(c) => self.conn.execute(
+                "INSERT INTO cursors (automation, key, cursor) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(automation) DO UPDATE SET key = excluded.key, cursor = excluded.cursor",
+                params![automation, key, c],
+            )?,
+            None => self.conn.execute("DELETE FROM cursors WHERE automation = ?1", [automation])?,
+        };
+        Ok(())
+    }
+
+    /// The most recent run for an item, if any.
+    pub fn latest_run_for_item(&self, automation: &str, item_id: &str) -> Result<Option<Run>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT * FROM runs WHERE automation = ?1 AND item_id = ?2 ORDER BY created_at DESC LIMIT 1",
+                params![automation, item_id],
+                row_to_run,
+            )
+            .optional()?)
     }
 
     pub fn seen_count(&self, automation: &str) -> Result<i64> {
@@ -246,6 +302,7 @@ impl Db {
     }
 
     pub fn forget_automation(&self, automation: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM cursors WHERE automation = ?1", [automation])?;
         self.conn.execute("DELETE FROM seen WHERE automation = ?1", [automation])?;
         self.conn.execute("DELETE FROM automation_state WHERE automation = ?1", [automation])?;
         Ok(())

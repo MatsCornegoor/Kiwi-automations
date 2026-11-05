@@ -3,8 +3,8 @@
 use crate::widgets::split_lines;
 use anyhow::{bail, Result};
 use kiwi_core::automation::{
-    self, Automation, Cleanup, IsolationMode, Meta, NoChanges, ProjectSel, Retrigger, Retry, SessionMode,
-    DEFAULT_ALLOWED_TOOLS,
+    self, Automation, Cleanup, IsolationMode, Meta, NoChanges, ProjectSel, Retrigger, Retry, Route, RouteMap, RouteRule,
+    SessionMode, DEFAULT_ALLOWED_TOOLS,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -51,6 +51,9 @@ pub const WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"
 pub enum ProjectsMode {
     All,
     Selected,
+    /// Map an item field's values to projects (`route: { field, map }`).
+    Map,
+    /// A template rendering to a project (`route: "{{ item.repo }}"`).
     Route,
 }
 
@@ -58,8 +61,21 @@ pub enum ProjectsMode {
 pub struct ActionRow {
     /// `connector.action`
     pub target: String,
-    /// Plain text, or JSON when it starts with `{`.
+    /// Plain text, or JSON when it starts with `{` (actions without declared fields).
     pub args: String,
+    /// Values for the action's declared fields (`key = value`, like the filter).
+    pub fields: Vec<QueryRow>,
+}
+
+/// A form value as JSON: numbers, booleans, lists and objects are JSON,
+/// everything else a string.
+pub fn parse_value(v: &str) -> Value {
+    serde_json::from_str::<Value>(v).ok().filter(|j| !j.is_string()).unwrap_or_else(|| Value::String(v.to_string()))
+}
+
+/// The text a form input shows for a JSON value.
+pub fn show_value(v: &Value) -> String {
+    v.as_str().map(String::from).unwrap_or_else(|| v.to_string())
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +110,10 @@ pub struct AutomationForm {
     /// Search text in the project picker (UI only).
     pub project_search: String,
     pub route: String,
+    /// `ProjectsMode::Map`: the item field, its rules, and where other items go.
+    pub route_field: String,
+    pub route_rules: Vec<RouteRule>,
+    pub route_otherwise: Option<String>,
 
     pub uses: Vec<String>,
     pub skill: String,
@@ -125,6 +145,7 @@ pub struct AutomationForm {
     pub cleanup: Cleanup,
     pub no_changes: NoChanges,
 
+    pub on_start: Vec<ActionRow>,
     pub on_success: Vec<ActionRow>,
     pub on_failure: Vec<ActionRow>,
 
@@ -151,13 +172,15 @@ fn parse_schedule(s: &str) -> (ScheduleMode, String, usize, String) {
 fn action_rows(list: &[BTreeMap<String, Value>]) -> Vec<ActionRow> {
     list.iter()
         .filter_map(|m| m.iter().next())
-        .map(|(k, v)| ActionRow {
-            target: k.clone(),
-            args: match v {
-                Value::String(s) => s.clone(),
-                Value::Null => String::new(),
-                other => other.to_string(),
+        .map(|(k, v)| match v {
+            Value::Object(o) => ActionRow {
+                target: k.clone(),
+                args: String::new(),
+                fields: o.iter().map(|(k, v)| QueryRow { key: k.clone(), value: show_value(v) }).collect(),
             },
+            Value::String(s) => ActionRow { target: k.clone(), args: s.clone(), fields: vec![] },
+            Value::Null => ActionRow { target: k.clone(), ..Default::default() },
+            other => ActionRow { target: k.clone(), args: other.to_string(), fields: vec![] },
         })
         .collect()
 }
@@ -171,6 +194,12 @@ fn action_list(rows: &[ActionRow]) -> Result<Vec<BTreeMap<String, Value>>> {
         }
         if !target.contains('.') {
             bail!("action `{target}` must look like `connector.action`");
+        }
+        let filled: Vec<&QueryRow> = r.fields.iter().filter(|f| !f.key.trim().is_empty() && !f.value.trim().is_empty()).collect();
+        if !filled.is_empty() {
+            let map: serde_json::Map<String, Value> = filled.iter().map(|f| (f.key.trim().to_string(), parse_value(f.value.trim()))).collect();
+            out.push([(target.to_string(), Value::Object(map))].into_iter().collect());
+            continue;
         }
         let args = r.args.trim();
         let v = if args.starts_with('{') {
@@ -217,12 +246,12 @@ impl AutomationForm {
         let query = match &t.query {
             Value::Object(o) => o
                 .iter()
-                .map(|(k, v)| QueryRow { key: k.clone(), value: v.as_str().map(String::from).unwrap_or_else(|| v.to_string()) })
+                .map(|(k, v)| QueryRow { key: k.clone(), value: show_value(v) })
                 .collect(),
             _ => vec![],
         };
-        let (projects_mode, selected) = if m.route.is_some() {
-            (ProjectsMode::Route, vec![])
+        let (projects_mode, selected) = if let Some(r) = &m.route {
+            (if matches!(r, Route::Map(_)) { ProjectsMode::Map } else { ProjectsMode::Route }, vec![])
         } else {
             match &m.projects {
                 Some(ProjectSel::One(p)) if p == "*" => (ProjectsMode::All, vec![]),
@@ -253,7 +282,19 @@ impl AutomationForm {
             projects_mode,
             selected_projects: selected,
             project_search: String::new(),
-            route: m.route.clone().unwrap_or_default(),
+            route: m.route.as_ref().and_then(Route::template).unwrap_or_default().to_string(),
+            route_field: match &m.route {
+                Some(Route::Map(rm)) => rm.field.clone(),
+                _ => String::new(),
+            },
+            route_rules: match &m.route {
+                Some(Route::Map(rm)) => rm.map.clone(),
+                _ => vec![],
+            },
+            route_otherwise: match &m.route {
+                Some(Route::Map(rm)) => rm.otherwise.clone(),
+                _ => None,
+            },
             uses: m.uses.clone(),
             skill: m.skill.clone().unwrap_or_default(),
             model: c.model.clone().unwrap_or_default(),
@@ -280,6 +321,7 @@ impl AutomationForm {
             pr_draft: m.pull_request.as_ref().map(|p| p.draft).unwrap_or(true),
             cleanup: m.cleanup.clone(),
             no_changes: m.no_changes.clone(),
+            on_start: action_rows(&m.on_start),
             on_success: action_rows(&m.on_success),
             on_failure: action_rows(&m.on_failure),
             prompt: prompt.trim().to_string(),
@@ -323,17 +365,12 @@ impl AutomationForm {
                 m.trigger.source = Some(self.source.trim().to_string());
                 let mut q = serde_json::Map::new();
                 for r in &self.query {
-                    let k = r.key.trim();
-                    if k.is_empty() {
+                    let (k, v) = (r.key.trim(), r.value.trim());
+                    // Empty inputs (an unset declared field) are left out.
+                    if k.is_empty() || v.is_empty() {
                         continue;
                     }
-                    let v = r.value.trim();
-                    // Numbers, booleans, lists and objects are JSON; everything else a string.
-                    let val = serde_json::from_str::<Value>(v)
-                        .ok()
-                        .filter(|j| !j.is_string())
-                        .unwrap_or_else(|| Value::String(v.to_string()));
-                    q.insert(k.to_string(), val);
+                    q.insert(k.to_string(), parse_value(v));
                 }
                 m.trigger.query = Value::Object(q);
                 m.trigger.poll = Some(format!("every {}", self.poll.trim()));
@@ -358,7 +395,23 @@ impl AutomationForm {
                     bail!("enter a route template, e.g. {{{{ item.repo }}}}");
                 }
                 m.projects = None;
-                m.route = Some(self.route.trim().to_string());
+                m.route = Some(Route::Template(self.route.trim().to_string()));
+            }
+            ProjectsMode::Map => {
+                if self.route_field.trim().is_empty() {
+                    bail!("choose the item field to map");
+                }
+                let map: Vec<RouteRule> = self
+                    .route_rules
+                    .iter()
+                    .filter(|r| !r.value.trim().is_empty() && !r.project.trim().is_empty())
+                    .map(|r| RouteRule { value: r.value.trim().to_string(), label: r.label.clone().filter(|l| !l.trim().is_empty()), project: r.project.clone() })
+                    .collect();
+                if map.is_empty() && self.route_otherwise.is_none() {
+                    bail!("add at least one mapping, or send other items to a project");
+                }
+                m.projects = None;
+                m.route = Some(Route::Map(RouteMap { field: self.route_field.trim().to_string(), map, otherwise: self.route_otherwise.clone() }));
             }
         }
         m.uses = self.uses.clone();
@@ -379,6 +432,7 @@ impl AutomationForm {
         m.autocommit = self.autocommit;
         m.pull_request = self.pull_request.then(|| kiwi_core::automation::PullRequest { draft: self.pr_draft });
         m.cleanup = self.cleanup.clone();
+        m.on_start = action_list(&self.on_start)?;
         m.on_success = action_list(&self.on_success)?;
         m.on_failure = action_list(&self.on_failure)?;
         Ok(m)
@@ -423,8 +477,13 @@ mod tests {
         f.route = "{{ item.repo }}".into();
         f.uses = vec!["github".into()];
         f.skill = "github:fix-issue".into();
-        f.on_success = vec![ActionRow { target: "github.comment".into(), args: "Done on {{ run.branch }}".into() }];
-        f.on_failure = vec![ActionRow { target: "github.label".into(), args: r#"{"labels":["needs-human"]}"#.into() }];
+        f.on_start = vec![ActionRow {
+            target: "github.label".into(),
+            args: String::new(),
+            fields: vec![QueryRow { key: "labels".into(), value: r#"["working"]"#.into() }, QueryRow { key: "remove".into(), value: "".into() }],
+        }];
+        f.on_success = vec![ActionRow { target: "github.comment".into(), args: "Done on {{ run.branch }}".into(), fields: vec![] }];
+        f.on_failure = vec![ActionRow { target: "github.label".into(), args: r#"{"labels":["needs-human"]}"#.into(), fields: vec![] }];
         f.prompt = "Fix {{ item.title }}".into();
         let name = f.save(&dir, None).unwrap();
         let a = Automation::load(&dir.join(format!("{name}.md"))).unwrap();
@@ -438,6 +497,27 @@ mod tests {
         assert_eq!(back.poll, "10m");
         assert_eq!(back.projects_mode, ProjectsMode::Route);
         assert_eq!(back.on_success[0].args, "Done on {{ run.branch }}");
+        assert_eq!(a.on_start().unwrap()[0].args, serde_json::json!({ "labels": ["working"] }), "empty fields are left out");
+        assert_eq!(back.on_start[0].fields.len(), 1);
+
+        // A field mapping survives the round trip; half-filled rows are dropped.
+        let mut mf = AutomationForm::new_default();
+        mf.name = "todo-pr".into();
+        mf.trigger = TriggerKind::Source;
+        mf.source = "todoist.tasks".into();
+        mf.projects_mode = ProjectsMode::Map;
+        mf.route_field = "project_id".into();
+        mf.route_rules = vec![
+            RouteRule { value: "P1".into(), label: Some("The App".into()), project: "app".into() },
+            RouteRule { value: "".into(), label: None, project: "app".into() },
+        ];
+        let name = mf.save(&dir, None).unwrap();
+        let back = AutomationForm::from_automation(&Automation::load(&dir.join(format!("{name}.md"))).unwrap());
+        assert_eq!(back.projects_mode, ProjectsMode::Map);
+        assert_eq!(back.route_field, "project_id");
+        assert_eq!(back.route_rules.len(), 1);
+        assert_eq!(back.route_rules[0].label.as_deref(), Some("The App"));
+        assert!(back.route_otherwise.is_none());
 
         // Schedules map onto the preset controls.
         let mut s = AutomationForm::new_default();

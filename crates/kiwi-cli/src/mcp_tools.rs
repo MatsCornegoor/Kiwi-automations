@@ -65,7 +65,7 @@ fn tools() -> Vec<Tool> {
         t("automations_list", "All automations with enabled state, trigger, next fire time, last run and errors.", none()),
         t("automation_get", "One automation: its raw file, parsed settings, target projects, schedule and recent runs.",
             obj(json!({ "name": name() }), &["name"])),
-        t("automation_write", "Create or replace an automation from its full markdown (YAML frontmatter + prompt body). Validated before it is saved. Create new automations with `enabled: false`.",
+        t("automation_write", "Create or replace an automation from its full markdown (YAML frontmatter + prompt body). Validated before it is saved, including the trigger query and action args against the fields the connectors declare (see connector_get). Create new automations with `enabled: false`.",
             obj(json!({
                 "name": name(),
                 "content": { "type": "string", "description": "The whole file: ---\\n<yaml>\\n---\\n<prompt>" },
@@ -128,6 +128,13 @@ fn tools() -> Vec<Tool> {
         t("connectors_list", "Installed connectors with their sources, actions, skills and status.", none()),
         t("connector_get", "One connector: manifest, settings with their current values (secrets hidden), files and status.",
             obj(json!({ "id": connector() }), &["id"])),
+        t("connector_choices", "The possible values of a connector field, as {value, label}: an item field for `route` mappings (e.g. Todoist projects for `project_id`), or with `context` a declared query field or action arg (e.g. `source.tasks` + `label`). Use them to fill in automations by name instead of guessing ids.",
+            obj(json!({
+                "id": connector(),
+                "field": { "type": "string", "description": "e.g. project_id" },
+                "context": { "type": "string", "description": "`source.<name>` or `action.<name>` for a declared query field or action arg; leave out for item_fields (routing)" },
+                "values": { "type": "object", "description": "Values already chosen, for fields with depends_on (e.g. {\"project_id\": \"…\"} for sections)" }
+            }), &["id", "field"])),
         t("connector_read_file", "Read a file from a connector's folder.",
             obj(json!({ "id": connector(), "path": { "type": "string" } }), &["id", "path"])),
         t("connector_create", "Create and install a new connector from its files (connector.toml, the executable, README, skills, mcp.json). Validates the manifest, makes the command executable, builds Rust connectors and pings it.",
@@ -273,6 +280,16 @@ pub fn call(config_dir: &Path, name: &str, a: &Value) -> Result<String> {
 
         "connectors_list" => connectors_list(&env),
         "connector_get" => connector_get(&env, req(a, "id")?),
+        "connector_choices" => {
+            let id = req(a, "id")?;
+            let c = env.registry.require(id)?;
+            let config = env.cfg.connector_config(id)?;
+            let choices = match opt(a, "context") {
+                Some(ctx) => c.field_choices(&ctx, req(a, "field")?, a["values"].as_object().cloned().unwrap_or_default(), config)?,
+                None => c.choices(req(a, "field")?, config)?,
+            };
+            pretty(&choices)
+        }
         "connector_read_file" => {
             let c = env.registry.require(req(a, "id")?)?;
             let p = c.dir.join(safe_rel(req(a, "path")?)?);
@@ -484,8 +501,8 @@ fn automation_get(env: &Env, name: &str) -> Result<String> {
     let a = automation::find(&env.paths.automations_dir(), name)?;
     let db = env.db()?;
     let schedule = a.schedule().map(|s| json!({ "describe": s.describe(), "next": s.next_after(chrono::Local::now()) }));
-    let projects = if a.meta.route.is_some() {
-        json!(format!("routed by {}", a.meta.route.as_deref().unwrap_or("")))
+    let projects = if let Some(r) = &a.meta.route {
+        json!(r.describe())
     } else {
         json!(a.target_projects(&env.cfg, &json!({ "item": {} })).unwrap_or_default())
     };
@@ -526,13 +543,22 @@ fn automation_write(env: &Env, name: &str, content: &str, replace: bool) -> Resu
         env.registry.require(&c)?;
     }
     let mut warnings = vec![];
-    if a.meta.route.is_none() {
-        for p in a.target_projects(&env.cfg, &json!({ "item": {} })).unwrap_or_default() {
+    let named = match &a.meta.route {
+        Some(r) => r.projects(),
+        None => a.target_projects(&env.cfg, &json!({ "item": {} })).unwrap_or_default(),
+    };
+    {
+        for p in named {
             if !env.cfg.projects.contains_key(&p) {
                 warnings.push(format!("project `{p}` is not in kiwi.toml (add it with project_set)"));
             }
         }
     }
+    let check = kiwi_core::connector::check_automation(&a, &env.registry);
+    if !check.errors.is_empty() {
+        bail!("{} (see connector_get for the declared fields)", check.errors.join("; "));
+    }
+    warnings.extend(check.warnings);
     std::fs::write(&path, &content)?;
     let mut out = json!({
         "saved": path,
@@ -755,6 +781,7 @@ fn connectors_list(env: &Env) -> Result<String> {
                 "version": m.version,
                 "description": m.description,
                 "builtin": builtin::get(&m.id).is_some(),
+                "item_fields": m.item_fields,
                 "sources": m.provides.sources,
                 "actions": m.provides.actions,
                 "skills": m.provides.skills,

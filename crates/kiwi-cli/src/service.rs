@@ -208,12 +208,21 @@ pub fn doctor(config_dir: &Path) -> Result<()> {
                 problems.push(format!("connector `{p}` not installed"));
             }
         }
-        if a.meta.route.is_none() {
-            for p in a.target_projects(&env.cfg, &serde_json::json!({})).unwrap_or_default() {
+        let named = match &a.meta.route {
+            Some(r) => r.projects(),
+            None => a.target_projects(&env.cfg, &serde_json::json!({})).unwrap_or_default(),
+        };
+        {
+            for p in named {
                 if !env.cfg.projects.contains_key(&p) {
                     problems.push(format!("project `{p}` not in kiwi.toml"));
                 }
             }
+        }
+        let fields = kiwi_core::connector::check_automation(a, &env.registry);
+        problems.extend(fields.errors);
+        for w in &fields.warnings {
+            println!("    ! {}: {w}", a.name);
         }
         ok &= check(
             &format!("  {}", a.name),

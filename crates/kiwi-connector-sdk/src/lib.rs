@@ -80,6 +80,24 @@ pub struct RunInfo {
     /// The pull request opened for this run, if any.
     #[serde(default)]
     pub pr_url: Option<String>,
+    /// Commits on the run's branch that aren't on the base, oldest first.
+    #[serde(default)]
+    pub commits: Vec<Commit>,
+    /// Files the branch changes compared to the base.
+    #[serde(default)]
+    pub changed_files: Vec<String>,
+    /// `git diff --stat` against the base.
+    #[serde(default)]
+    pub diff_stat: Option<String>,
+    /// The diff against the base, cut at about 200 KB.
+    #[serde(default)]
+    pub diff: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Commit {
+    pub sha: String,
+    pub subject: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +105,30 @@ pub struct FetchRequest {
     pub source: String,
     #[serde(default)]
     pub query: Value,
+    #[serde(default)]
+    pub config: Map<String, Value>,
+    /// What the connector returned as `cursor` last time, for scheduled polls
+    /// of the same source and query. With a cursor, return only items that
+    /// changed since then; without one, return everything (manual runs, tests
+    /// and the first poll never send one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// A fetch result: the items and, optionally, a cursor for next time.
+#[derive(Debug, Clone, Default)]
+pub struct Page {
+    pub items: Vec<Item>,
+    pub cursor: Option<String>,
+}
+
+/// Add details to an item that is about to run (e.g. its comment thread),
+/// so `fetch` can stay cheap. Only called for sources declared with
+/// `enrich = true`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnrichRequest {
+    pub source: String,
+    pub item: Item,
     #[serde(default)]
     pub config: Map<String, Value>,
 }
@@ -104,11 +146,46 @@ pub struct ActRequest {
     pub config: Map<String, Value>,
 }
 
+/// Ask for the possible values of an item field (declared as `[[item_fields]]`
+/// with `choices = true` in `connector.toml`), e.g. Todoist projects for
+/// `project_id`. Used to map items to projects by name in the app.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChoicesRequest {
+    pub field: String,
+    /// Where the field is declared: `source.<name>` or `action.<name>` for
+    /// their fields, absent for `[[item_fields]]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    /// Values already filled in next to this field (for fields with
+    /// `depends_on`, e.g. sections of the chosen project).
+    #[serde(default)]
+    pub values: Map<String, Value>,
+    #[serde(default)]
+    pub config: Map<String, Value>,
+}
+
+/// One possible value of an item field.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Choice {
+    /// The value as it appears in `item.<field>`.
+    pub value: String,
+    /// What to show people, e.g. the project's name.
+    pub label: String,
+}
+
+impl Choice {
+    pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+        Self { value: value.into(), label: label.into() }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub enum Request {
     Fetch(FetchRequest),
     Act(ActRequest),
+    Choices(ChoicesRequest),
+    Enrich(EnrichRequest),
     /// Health check; connectors answer with their protocol version.
     Ping,
 }
@@ -125,6 +202,13 @@ pub struct Response {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices: Option<Vec<Choice>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// The enriched item (`enrich`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<Item>,
 }
 
 impl Response {
@@ -143,18 +227,40 @@ impl Response {
 pub trait Connector {
     fn fetch(&self, req: FetchRequest) -> anyhow::Result<Vec<Item>>;
     fn act(&self, req: ActRequest) -> anyhow::Result<Value>;
+    /// Like `fetch`, plus a cursor for the next poll. Override this instead
+    /// of `fetch` to support incremental polling.
+    fn fetch_page(&self, req: FetchRequest) -> anyhow::Result<Page> {
+        Ok(Page { items: self.fetch(req)?, cursor: None })
+    }
+    /// Details for an item that is about to run; returns it unchanged by default.
+    fn enrich(&self, req: EnrichRequest) -> anyhow::Result<Item> {
+        Ok(req.item)
+    }
+    /// Possible values of an item field; only needed for fields declared
+    /// with `choices = true`.
+    fn choices(&self, req: ChoicesRequest) -> anyhow::Result<Vec<Choice>> {
+        anyhow::bail!("no choices for field `{}`", req.field)
+    }
 }
 
 /// Handle a single request (useful for tests).
 pub fn handle<P: Connector>(connector: &P, req: Request) -> Response {
     match req {
         Request::Ping => Response { ok: true, protocol: Some(PROTOCOL_VERSION), ..Default::default() },
-        Request::Fetch(r) => match connector.fetch(r) {
-            Ok(items) => Response::items(items),
+        Request::Fetch(r) => match connector.fetch_page(r) {
+            Ok(page) => Response { cursor: page.cursor, ..Response::items(page.items) },
+            Err(e) => Response::error(format!("{e:#}")),
+        },
+        Request::Enrich(r) => match connector.enrich(r) {
+            Ok(item) => Response { ok: true, item: Some(item), ..Default::default() },
             Err(e) => Response::error(format!("{e:#}")),
         },
         Request::Act(r) => match connector.act(r) {
             Ok(v) => Response::result(v),
+            Err(e) => Response::error(format!("{e:#}")),
+        },
+        Request::Choices(r) => match connector.choices(r) {
+            Ok(c) => Response { ok: true, choices: Some(c), ..Default::default() },
             Err(e) => Response::error(format!("{e:#}")),
         },
     }
@@ -216,6 +322,28 @@ mod tests {
         }
         let ping: Request = serde_json::from_str(r#"{"op":"ping"}"#).unwrap();
         assert!(matches!(ping, Request::Ping));
+        let c: Request = serde_json::from_str(r#"{"op":"choices","field":"project_id"}"#).unwrap();
+        assert!(matches!(c, Request::Choices(ChoicesRequest { ref field, .. }) if field == "project_id"));
+    }
+
+    #[test]
+    fn choices_default_to_an_error() {
+        struct C;
+        impl Connector for C {
+            fn fetch(&self, _: FetchRequest) -> anyhow::Result<Vec<Item>> {
+                Ok(vec![])
+            }
+            fn act(&self, _: ActRequest) -> anyhow::Result<Value> {
+                Ok(Value::Null)
+            }
+        }
+        let r = handle(&C, Request::Choices(ChoicesRequest { field: "x".into(), context: None, values: Map::new(), config: Map::new() }));
+        assert!(!r.ok && r.error.unwrap().contains("no choices"));
+        // Defaults: fetch has no cursor, enrich returns the item unchanged.
+        let f = handle(&C, serde_json::from_str(r#"{"op":"fetch","source":"s","cursor":"c1"}"#).unwrap());
+        assert!(f.ok && f.cursor.is_none());
+        let e = handle(&C, serde_json::from_str(r#"{"op":"enrich","source":"s","item":{"id":"a","rev":"1","fields":{"x":1}}}"#).unwrap());
+        assert_eq!(e.item.unwrap().fields["x"], 1);
     }
 
     #[test]

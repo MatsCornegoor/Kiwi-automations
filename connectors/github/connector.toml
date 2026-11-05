@@ -24,5 +24,144 @@ kind = "url"
 placeholder = "https://api.github.com"
 help = "Only for GitHub Enterprise."
 
+# Automations can map items to projects by repository (`route: "{{ item.repo }}"`
+# already matches a project's `repo`; a mapping is for other cases).
+[[item_fields]]
+key = "repo"
+label = "Repository"
+choices = true
+
+# What each source's query and each action's args look like (forms in the
+# app, checked when an automation is saved).
+[sources.issues]
+label = "Issues"
+enrich = true                      # adds the comment thread (item.comments_text)
+[[sources.issues.fields]]
+key = "repos"
+label = "Repositories"
+kind = "multi"
+choices = true
+help = "Leave empty to search everything you can see (use `q` or `extra` to narrow it down)."
+[[sources.issues.fields]]
+key = "labels"
+label = "Labels"
+kind = "multi"
+help = "Only issues with all of these labels."
+[[sources.issues.fields]]
+key = "state"
+label = "State"
+kind = "select"
+default = "open"
+options = [{ value = "open", label = "Open" }, { value = "closed", label = "Closed" }, { value = "all", label = "All" }]
+[[sources.issues.fields]]
+key = "assignee"
+label = "Assignee"
+placeholder = "@me"
+[[sources.issues.fields]]
+key = "author"
+label = "Author"
+[[sources.issues.fields]]
+key = "extra"
+label = "Extra search"
+help = "Added to the GitHub search, e.g. `org:acme no:assignee`."
+[[sources.issues.fields]]
+key = "q"
+label = "Full search"
+help = "A complete GitHub search; replaces the fields above."
+[[sources.issues.fields]]
+key = "limit"
+label = "Max items"
+kind = "number"
+default = 50
+
+[sources.prs]
+label = "Pull requests"
+enrich = true
+[[sources.prs.fields]]
+key = "repos"
+label = "Repositories"
+kind = "multi"
+choices = true
+[[sources.prs.fields]]
+key = "labels"
+label = "Labels"
+kind = "multi"
+[[sources.prs.fields]]
+key = "state"
+label = "State"
+kind = "select"
+default = "open"
+options = [{ value = "open", label = "Open" }, { value = "closed", label = "Closed" }, { value = "all", label = "All" }]
+[[sources.prs.fields]]
+key = "author"
+label = "Author"
+[[sources.prs.fields]]
+key = "extra"
+label = "Extra search"
+help = "Added to the GitHub search, e.g. `draft:false review:required`."
+[[sources.prs.fields]]
+key = "q"
+label = "Full search"
+help = "A complete GitHub search; replaces the fields above."
+[[sources.prs.fields]]
+key = "limit"
+label = "Max items"
+kind = "number"
+default = 50
+
+[sources.notifications]
+label = "Notifications"
+[[sources.notifications.fields]]
+key = "all"
+label = "Include read"
+kind = "bool"
+[[sources.notifications.fields]]
+key = "participating"
+label = "Only participating"
+kind = "bool"
+
+[actions.comment]
+label = "Comment"
+text_arg = "body"
+[[actions.comment.fields]]
+key = "body"
+label = "Comment"
+kind = "textarea"
+required = true
+
+[actions.label]
+label = "Add or remove labels"
+[[actions.label.fields]]
+key = "labels"
+label = "Add"
+kind = "multi"
+[[actions.label.fields]]
+key = "remove"
+label = "Remove"
+kind = "multi"
+
+[actions.close]
+label = "Close"
+text_arg = "comment"
+[[actions.close.fields]]
+key = "comment"
+label = "Closing comment"
+kind = "textarea"
+
+[actions.open_pr]
+label = "Open a pull request (legacy; prefer `pull_request:`)"
+[[actions.open_pr.fields]]
+key = "title"
+label = "Title"
+[[actions.open_pr.fields]]
+key = "body"
+label = "Description"
+kind = "textarea"
+[[actions.open_pr.fields]]
+key = "draft"
+label = "Draft"
+kind = "bool"
+default = true
+
 [network]
 allowed_domains = ["github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com"]

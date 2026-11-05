@@ -1,10 +1,11 @@
 //! Automations: list + form editor.
 
-use crate::app::{KiwiApp, Page};
-use crate::form::{ProjectsMode, QueryRow, ScheduleMode, TriggerKind, WEEKDAYS};
+use crate::app::{KiwiApp, Msg, Page};
+use crate::form::{parse_value, show_value, ActionRow, AutomationForm, ProjectsMode, QueryRow, ScheduleMode, TriggerKind, WEEKDAYS};
 use crate::widgets::{self, card, section_title, settings_block, settings_row, settings_section, ERR};
 use eframe::egui::{self, ComboBox, RichText, TextEdit, Ui};
-use kiwi_core::automation::{Automation, Cleanup, IsolationMode, NoChanges, SessionMode};
+use kiwi_core::automation::{Automation, Cleanup, IsolationMode, NoChanges, RouteRule, SessionMode};
+use kiwi_core::connector::{Connector, Field, ItemField, Registry};
 use kiwi_core::db::RunFilter;
 
 const MODELS: [(&str, &str); 5] = [("", "Default"), ("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku"), ("\u{0}custom", "Custom")];
@@ -70,7 +71,7 @@ impl KiwiApp {
                             ui.label(RichText::new(kiwi_engine::describe_trigger(a)).monospace().small());
                             ui.weak("·");
                             let projects = if let Some(r) = &a.meta.route {
-                                format!("route {r}")
+                                r.describe()
                             } else if let Some(env) = &self.env {
                                 a.target_projects(&env.cfg, &serde_json::json!({ "item": {} })).unwrap_or_default().join(", ")
                             } else {
@@ -134,6 +135,248 @@ impl KiwiApp {
         if let Some(name) = open {
             self.edit_automation(Some(name));
         }
+    }
+
+    /// Options for a declared field: fixed ones, or the connector's `choices`
+    /// (fetched once per field and the values it depends on). `None` while loading.
+    fn field_options(&mut self, c: &Connector, context: &str, f: &Field, rows: &[QueryRow]) -> Option<Result<Vec<kiwi_connector_sdk::Choice>, String>> {
+        if !f.choices {
+            return Some(Ok(f.options.clone()));
+        }
+        let values: serde_json::Map<String, serde_json::Value> = f
+            .depends_on
+            .iter()
+            .filter_map(|d| rows.iter().find(|r| &r.key == d && !r.value.trim().is_empty()).map(|r| (d.clone(), parse_value(r.value.trim()))))
+            .collect();
+        let key = (c.id().to_string(), format!("{context}|{}|{}", f.key, serde_json::Value::Object(values.clone())));
+        if !self.choices.contains_key(&key) {
+            self.choices.insert(key.clone(), None);
+            if let Some(env) = self.env.clone() {
+                let (c2, ctx, field) = (c.clone(), context.to_string(), f.key.clone());
+                let (k0, k1) = key.clone();
+                self.spawn(move || {
+                    let r = env.cfg.connector_config(c2.id()).and_then(|cfg| c2.field_choices(&ctx, &field, values, cfg)).map_err(|e| format!("{e:#}"));
+                    Msg::Choices(k0, k1, r)
+                });
+            }
+        }
+        self.choices.get(&key).cloned().flatten()
+    }
+
+    /// Inputs for declared fields, stored as `key = value` rows (lists as JSON
+    /// arrays). `compact` lays them out as label + input, for inside actions.
+    fn fields_editor(&mut self, ui: &mut Ui, salt: &str, c: &Connector, context: &str, fields: &[Field], rows: &mut Vec<QueryRow>, compact: bool) {
+        for f in fields {
+            if !rows.iter().any(|r| r.key == f.key) {
+                rows.push(QueryRow { key: f.key.clone(), value: String::new() });
+            }
+        }
+        for f in fields {
+            let options = if matches!(f.kind.as_str(), "select" | "multi") && (f.choices || !f.options.is_empty()) {
+                Some(self.field_options(c, context, f, rows))
+            } else {
+                None
+            };
+            let idx = rows.iter().position(|r| r.key == f.key).expect("row added above");
+            let value = &mut rows[idx].value;
+            let id = egui::Id::unique((salt, context, &f.key));
+            let mut control = |ui: &mut Ui| field_input(ui, id, f, value, options.as_ref());
+            let title = format!("{}{}", f.label(), if f.required { " *" } else { "" });
+            if compact {
+                ui.horizontal(|ui| {
+                    ui.add_sized([150.0, 20.0], egui::Label::new(RichText::new(&title).weak()).truncate());
+                    control(ui);
+                });
+                if let Some(h) = &f.help {
+                    ui.weak(RichText::new(h).small());
+                }
+            } else if f.kind == "textarea" {
+                settings_block(ui, false, &title, f.help.as_deref(), control);
+            } else {
+                settings_row(ui, false, &title, f.help.as_deref(), control);
+            }
+        }
+    }
+
+    /// One list of actions (on_start / on_success / on_failure).
+    fn actions_editor(&mut self, ui: &mut Ui, salt: &str, first: bool, title: &str, desc: &str, rows: &mut Vec<ActionRow>, registry: &Registry) {
+        let targets: Vec<(String, String)> = registry
+            .connectors
+            .iter()
+            .flat_map(|c| {
+                c.manifest.provides.actions.iter().map(move |a| {
+                    let label = c.manifest.actions.get(a).and_then(|i| i.label.clone()).map(|l| format!("{} · {l}", c.id())).unwrap_or_else(|| format!("{}.{a}", c.id()));
+                    (format!("{}.{a}", c.id()), label)
+                })
+            })
+            .collect();
+        settings_block(ui, first, title, Some(desc), |ui| {
+            let mut remove = None;
+            for (i, row) in rows.iter_mut().enumerate() {
+                egui::Frame::new()
+                    .stroke(egui::Stroke::new(1.0, widgets::pal(ui).border))
+                    .corner_radius(8)
+                    .inner_margin(egui::Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let shown = targets.iter().find(|(t, _)| t == &row.target).map(|(_, l)| l.clone()).unwrap_or_else(|| if row.target.is_empty() { "Choose an action…".into() } else { row.target.clone() });
+                            ComboBox::from_id_salt((salt, "target", i)).selected_text(shown).width(300.0).show_ui(ui, |ui| {
+                                for (t, l) in &targets {
+                                    ui.selectable_value(&mut row.target, t.clone(), l);
+                                }
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("×").on_hover_text("Remove").clicked() {
+                                    remove = Some(i);
+                                }
+                            });
+                        });
+                        let (cid, action) = row.target.split_once('.').unwrap_or(("", ""));
+                        let declared = registry.get(cid).map(|c| (c.clone(), c.fields(&format!("action.{action}")).to_vec(), c.manifest.actions.get(action).and_then(|a| a.text_arg.clone())));
+                        match declared {
+                            Some((c, fields, text_arg)) if !fields.is_empty() => {
+                                // A plain-text argument means the action's text field.
+                                if let Some(k) = text_arg.filter(|_| !row.args.trim().is_empty() && !row.args.trim_start().starts_with('{')) {
+                                    row.fields.retain(|f| f.key != k);
+                                    row.fields.push(QueryRow { key: k, value: std::mem::take(&mut row.args) });
+                                }
+                                ui.add_space(4.0);
+                                self.fields_editor(ui, &format!("{salt}-{i}"), &c, &format!("action.{action}"), &fields, &mut row.fields, true);
+                            }
+                            _ if !row.target.is_empty() => {
+                                ui.add_space(4.0);
+                                ui.add(TextEdit::multiline(&mut row.args).hint_text("Arguments: text, or JSON like {\"key\": \"value\"}").desired_rows(2).desired_width(f32::INFINITY));
+                            }
+                            _ => {}
+                        }
+                    });
+                ui.add_space(6.0);
+            }
+            if let Some(i) = remove {
+                rows.remove(i);
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("+ Add action").clicked() {
+                    rows.push(ActionRow::default());
+                }
+            });
+        });
+    }
+
+    /// "Map a field": pick an item field, then map its values to projects.
+    fn route_map_editor(&mut self, ui: &mut Ui, form: &mut AutomationForm, registry: &Registry, projects: &[String]) {
+        let connector_id = form.source.split('.').next().unwrap_or("").to_string();
+        let connector = (form.trigger == TriggerKind::Source).then(|| registry.get(&connector_id)).flatten().cloned();
+        let fields: Vec<ItemField> = connector.as_ref().map(|c| c.manifest.item_fields.clone()).unwrap_or_default();
+        if form.route_field.is_empty() {
+            if let Some(f) = fields.first() {
+                form.route_field = f.key.clone();
+            }
+        }
+
+        settings_row(ui, false, "Item field", Some("The field of each item that decides its project."), |ui| {
+            if fields.is_empty() {
+                ui.add(TextEdit::singleline(&mut form.route_field).hint_text("e.g. project_id").desired_width(200.0));
+            } else {
+                let current = fields.iter().find(|f| f.key == form.route_field).map(|f| f.label().to_string()).unwrap_or_else(|| form.route_field.clone());
+                ComboBox::from_id_salt("route-field").selected_text(current).width(200.0).show_ui(ui, |ui| {
+                    for f in &fields {
+                        ui.selectable_value(&mut form.route_field, f.key.clone(), f.label());
+                    }
+                });
+            }
+        });
+
+        // The field's values, from the connector, fetched once per (connector, field).
+        let has_choices = fields.iter().any(|f| f.key == form.route_field && f.choices);
+        let key = (connector_id.clone(), form.route_field.clone());
+        if has_choices && !self.choices.contains_key(&key) {
+            self.choices.insert(key.clone(), None);
+            if let (Some(c), Some(env)) = (connector.clone(), self.env.clone()) {
+                let (cid, field) = key.clone();
+                self.spawn(move || {
+                    let r = env.cfg.connector_config(&cid).and_then(|cfg| c.choices(&field, cfg)).map_err(|e| format!("{e:#}"));
+                    Msg::Choices(cid, field, r)
+                });
+            }
+        }
+        let choices: Option<Vec<kiwi_connector_sdk::Choice>> = match self.choices.get(&key) {
+            Some(Some(Ok(c))) => Some(c.clone()),
+            _ => None,
+        };
+        let field_label = fields.iter().find(|f| f.key == form.route_field).map(|f| f.label().to_string()).unwrap_or_else(|| "Value".into());
+
+        let mut refresh = false;
+        settings_block(ui, false, "Mapping", Some(&format!("{field_label} → project. Items are matched on the value; names are kept for display.")), |ui| {
+            match self.choices.get(&key) {
+                Some(None) if has_choices => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.weak(format!("Loading {}s…", field_label.to_lowercase()));
+                    });
+                }
+                Some(Some(Err(e))) => {
+                    ui.colored_label(ERR, RichText::new(format!("Couldn't load the list: {e}")).small());
+                }
+                _ => {}
+            }
+            let mut remove = None;
+            for (i, rule) in form.route_rules.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    match &choices {
+                        Some(list) => {
+                            let shown = rule.label.clone().filter(|l| !l.is_empty()).unwrap_or_else(|| if rule.value.is_empty() { format!("Choose a {}…", field_label.to_lowercase()) } else { rule.value.clone() });
+                            ComboBox::from_id_salt(("route-value", i)).selected_text(shown).width(260.0).show_ui(ui, |ui| {
+                                for c in list {
+                                    if ui.selectable_label(rule.value == c.value, &c.label).clicked() {
+                                        rule.value = c.value.clone();
+                                        rule.label = Some(c.label.clone());
+                                    }
+                                }
+                            });
+                        }
+                        None => {
+                            ui.add(TextEdit::singleline(&mut rule.value).hint_text("value").desired_width(260.0));
+                        }
+                    }
+                    ui.label("→");
+                    let shown = if rule.project.is_empty() { "Choose a project…".to_string() } else { rule.project.clone() };
+                    ComboBox::from_id_salt(("route-project", i)).selected_text(shown).width(200.0).show_ui(ui, |ui| {
+                        for p in projects {
+                            ui.selectable_value(&mut rule.project, p.clone(), p);
+                        }
+                    });
+                    if ui.small_button("×").on_hover_text("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                form.route_rules.remove(i);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("+ Add mapping").clicked() {
+                    form.route_rules.push(RouteRule::default());
+                }
+                if has_choices && ui.button("Reload list").clicked() {
+                    refresh = true;
+                }
+            });
+        });
+        if refresh {
+            self.choices.remove(&key);
+        }
+
+        settings_row(ui, false, "Other items", Some("Items whose value isn't mapped. Skipped items show up in Runs and run once you map them."), |ui| {
+            let shown = form.route_otherwise.clone().unwrap_or_else(|| "Skip them".into());
+            ComboBox::from_id_salt("route-otherwise").selected_text(shown).width(200.0).show_ui(ui, |ui| {
+                ui.selectable_value(&mut form.route_otherwise, None, "Skip them");
+                for p in projects {
+                    ui.selectable_value(&mut form.route_otherwise, Some(p.clone()), p);
+                }
+            });
+        });
     }
 
     pub fn page_automation_form(&mut self, ui: &mut Ui) {
@@ -252,9 +495,24 @@ impl KiwiApp {
                                 }
                             });
                     });
-                    settings_block(ui, false, "Filter", Some("Passed to the connector, e.g. label = claude, repo = me/web."), |ui| {
+                    // Declared query fields get a form; anything else stays editable as key = value.
+                    let (cid, source_name) = form.source.split_once('.').unwrap_or(("", ""));
+                    let declared = registry.get(cid).map(|c| (c.clone(), c.fields(&format!("source.{source_name}")).to_vec()));
+                    let declared_keys: Vec<String> = declared.as_ref().map(|(_, f)| f.iter().map(|f| f.key.clone()).collect()).unwrap_or_default();
+                    if let Some((c, fields)) = declared.as_ref().filter(|(_, f)| !f.is_empty()) {
+                        self.fields_editor(ui, "query", c, &format!("source.{source_name}"), fields, &mut form.query, false);
+                    }
+                    let (title, desc) = if declared_keys.is_empty() {
+                        ("Filter", "Passed to the connector, e.g. label = claude, repo = me/web.")
+                    } else {
+                        ("More filters", "Other keys passed to the connector as they are.")
+                    };
+                    settings_block(ui, false, title, Some(desc), |ui| {
                         let mut remove = None;
                         for (i, row) in form.query.iter_mut().enumerate() {
+                            if declared_keys.contains(&row.key) {
+                                continue;
+                            }
                             ui.horizontal(|ui| {
                                 ui.add(TextEdit::singleline(&mut row.key).hint_text("key").desired_width(140.0));
                                 ui.label("=");
@@ -295,13 +553,14 @@ impl KiwiApp {
             let projects_desc = match form.projects_mode {
                 ProjectsMode::All => format!("Runs in every project ({}).", project_names.join(", ")),
                 ProjectsMode::Selected => "Runs in the projects you pick.".to_string(),
+                ProjectsMode::Map => "Each item goes to the project its value is mapped to.".to_string(),
                 ProjectsMode::Route => "Rendered per item; matches a project name or a project's GitHub repo.".to_string(),
             };
             settings_row(ui, true, "Projects", Some(&projects_desc), |ui| {
                 widgets::segmented(
                     ui,
                     &mut form.projects_mode,
-                    &[(ProjectsMode::All, "All"), (ProjectsMode::Selected, "Selected"), (ProjectsMode::Route, "Match the item")],
+                    &[(ProjectsMode::All, "All"), (ProjectsMode::Selected, "Selected"), (ProjectsMode::Map, "Map a field"), (ProjectsMode::Route, "Template")],
                 );
             });
             match form.projects_mode {
@@ -327,6 +586,7 @@ impl KiwiApp {
                         ui.add(TextEdit::singleline(&mut form.route).hint_text("{{ item.repo }}").desired_width(300.0));
                     });
                 }
+                ProjectsMode::Map => self.route_map_editor(ui, &mut form, &registry, &project_names),
             }
         });
 
@@ -416,6 +676,15 @@ impl KiwiApp {
             });
         });
 
+        // Actions.
+        settings_section(ui, "Actions", |ui| {
+            ui.weak(RichText::new("Text can use {{ run.result }}, {{ run.pr_url }}, {{ run.changed_files }}, and the results of earlier actions as {{ actions.<connector>.<action>.… }}.").small());
+            ui.add_space(4.0);
+            self.actions_editor(ui, "on_start", true, "When it starts", "After the precheck, before Claude starts, e.g. mark the task as in progress.", &mut form.on_start, &registry);
+            self.actions_editor(ui, "on_success", false, "When it succeeds", "E.g. comment the result or the pull request link.", &mut form.on_success, &registry);
+            self.actions_editor(ui, "on_failure", false, "When it fails", "After the last attempt.", &mut form.on_failure, &registry);
+        });
+
         // Prompt.
         settings_section(ui, "Prompt", |ui| {
             settings_block(ui, true, "Instructions for Claude", Some("Variables are filled in for each run."), |ui| {
@@ -499,3 +768,109 @@ impl KiwiApp {
     }
 }
 
+
+/// The input for one declared field; `options` is set for select/multi
+/// fields that have options (`None` inside while loading).
+fn field_input(ui: &mut Ui, id: egui::Id, f: &Field, value: &mut String, options: Option<&Option<Result<Vec<kiwi_connector_sdk::Choice>, String>>>) {
+    let placeholder = f.placeholder.clone().or_else(|| f.default.as_ref().map(show_value)).unwrap_or_default();
+    let list = |v: &str| -> Vec<String> {
+        match parse_value(v.trim()) {
+            serde_json::Value::Array(a) => a.iter().map(show_value).collect(),
+            serde_json::Value::String(s) if s.trim().is_empty() => vec![],
+            other => vec![show_value(&other)],
+        }
+    };
+    let loaded: Option<&Vec<kiwi_connector_sdk::Choice>> = match options {
+        Some(Some(Ok(o))) => Some(o),
+        _ => None,
+    };
+    if let Some(Some(Err(e))) = options {
+        ui.colored_label(ERR, RichText::new("couldn't load options").small()).on_hover_text(e);
+    }
+    if let Some(None) = options {
+        ui.spinner();
+    }
+    match f.kind.as_str() {
+        "textarea" => {
+            ui.add(TextEdit::multiline(value).hint_text(placeholder).desired_rows(3).desired_width(f32::INFINITY));
+        }
+        "number" => {
+            ui.add(TextEdit::singleline(value).hint_text(placeholder).desired_width(100.0));
+        }
+        "bool" => {
+            let default_on = f.default.as_ref().and_then(|d| d.as_bool()).unwrap_or(false);
+            let mut on = match value.trim() {
+                "" => default_on,
+                v => v == "true",
+            };
+            if widgets::toggle(ui, &mut on).changed() {
+                *value = if on == default_on && !default_on { String::new() } else { on.to_string() };
+            }
+        }
+        "select" if loaded.is_some_and(|o| !o.is_empty()) => {
+            let opts = loaded.unwrap();
+            let current = value.trim().to_string();
+            let shown = opts.iter().find(|o| o.value == current).map(|o| o.label.clone()).unwrap_or_else(|| if current.is_empty() { if placeholder.is_empty() { "—".into() } else { placeholder.clone() } } else { current.clone() });
+            ComboBox::from_id_salt(id).selected_text(shown).width(260.0).show_ui(ui, |ui| {
+                if ui.selectable_label(current.is_empty(), "—").clicked() {
+                    value.clear();
+                }
+                for o in opts {
+                    if ui.selectable_label(o.value == current, &o.label).clicked() {
+                        *value = o.value.clone();
+                    }
+                }
+            });
+        }
+        "multi" => {
+            let mut items = list(value);
+            let before = items.clone();
+            match loaded.filter(|o| !o.is_empty()) {
+                Some(opts) => {
+                    ui.horizontal_wrapped(|ui| {
+                        let mut drop = None;
+                        for (i, it) in items.iter().enumerate() {
+                            let label = opts.iter().find(|o| &o.value == it).map(|o| o.label.as_str()).unwrap_or(it);
+                            if ui.small_button(format!("{label}  ×")).clicked() {
+                                drop = Some(i);
+                            }
+                        }
+                        if let Some(i) = drop {
+                            items.remove(i);
+                        }
+                        let mut add = None;
+                        ComboBox::from_id_salt(id).selected_text("+ Add").width(180.0).show_ui(ui, |ui| {
+                            for o in opts.iter().filter(|o| !items.contains(&o.value)) {
+                                if ui.selectable_label(false, &o.label).clicked() {
+                                    add = Some(o.value.clone());
+                                }
+                            }
+                        });
+                        if let Some(v) = add {
+                            items.push(v);
+                        }
+                    });
+                }
+                None => {
+                    // Free text, comma separated; keep the raw text while typing.
+                    let mut buf: String = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| items.join(", "));
+                    let r = ui.add(TextEdit::singleline(&mut buf).hint_text("comma separated").desired_width(300.0));
+                    if r.changed() {
+                        items = buf.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+                    }
+                    if r.has_focus() {
+                        ui.data_mut(|d| d.insert_temp(id, buf));
+                    } else {
+                        ui.data_mut(|d| d.remove::<String>(id));
+                    }
+                }
+            }
+            if items != before {
+                *value = if items.is_empty() { String::new() } else { serde_json::to_string(&items).unwrap_or_default() };
+            }
+        }
+        _ => {
+            ui.add(TextEdit::singleline(value).hint_text(placeholder).desired_width(300.0));
+        }
+    }
+}

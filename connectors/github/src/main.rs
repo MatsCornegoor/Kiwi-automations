@@ -15,7 +15,7 @@
 //! Config: `token` (default: `gh auth token`), `api` (default api.github.com).
 
 use anyhow::{bail, Context, Result};
-use kiwi_connector_sdk::{get, serve, ActRequest, FetchRequest, Item, Connector};
+use kiwi_connector_sdk::{get, serve, ActRequest, Choice, ChoicesRequest, Connector, EnrichRequest, FetchRequest, Item, Page};
 use serde_json::{json, Map, Value};
 
 struct GitHub;
@@ -152,11 +152,16 @@ fn issue_item(v: &Value, kind: &str) -> Item {
         .field("state", v["state"].clone())
         .field("author", v["user"]["login"].clone())
         .field("labels", Value::Array(labels))
+        .field("updated_at", v["updated_at"].clone())
 }
 
 impl GitHub {
-    fn search(&self, c: &Client, kind: &str, q: &Value) -> Result<Vec<Item>> {
-        let query = search_query(kind, q);
+    /// `since`: only items updated at or after this time (the cursor).
+    fn search(&self, c: &Client, kind: &str, q: &Value, since: Option<&str>) -> Result<Vec<Item>> {
+        let mut query = search_query(kind, q);
+        if let Some(t) = since {
+            query.push_str(&format!(" updated:>={t}"));
+        }
         let limit = q.get("limit").and_then(Value::as_u64).unwrap_or(50).min(100);
         let res = c.get(&format!("/search/issues?q={}&sort=updated&order=desc&per_page={limit}", enc(&query)))?;
         let mut items = vec![];
@@ -182,10 +187,11 @@ impl GitHub {
         Ok(items)
     }
 
-    fn notifications(&self, c: &Client, q: &Value) -> Result<Vec<Item>> {
+    fn notifications(&self, c: &Client, q: &Value, since: Option<&str>) -> Result<Vec<Item>> {
         let all = q.get("all").and_then(Value::as_bool).unwrap_or(false);
         let part = q.get("participating").and_then(Value::as_bool).unwrap_or(false);
-        let res = c.get(&format!("/notifications?all={all}&participating={part}&per_page=50"))?;
+        let since = since.map(|t| format!("&since={}", enc(t))).unwrap_or_default();
+        let res = c.get(&format!("/notifications?all={all}&participating={part}&per_page=50{since}"))?;
         let mut items = vec![];
         for n in res.as_array().cloned().unwrap_or_default() {
             let repo = n["repository"]["full_name"].as_str().unwrap_or("").to_string();
@@ -200,6 +206,7 @@ impl GitHub {
                 .field("title", n["subject"]["title"].clone())
                 .field("type", n["subject"]["type"].clone())
                 .field("reason", n["reason"].clone())
+                .field("updated_at", n["updated_at"].clone())
                 .field("url", html)
                 .field("thread_id", n["id"].clone());
             if let Some(num) = number {
@@ -235,14 +242,76 @@ fn text_arg(args: &Value, key: &str) -> Option<String> {
 }
 
 impl Connector for GitHub {
-    fn fetch(&self, req: FetchRequest) -> Result<Vec<Item>> {
-        let c = Client::new(&req.config)?;
-        match req.source.as_str() {
-            "issues" => self.search(&c, "issue", &req.query),
-            "prs" => self.search(&c, "pr", &req.query),
-            "notifications" => self.notifications(&c, &req.query),
-            other => bail!("unknown source `{other}`"),
+    /// Choices for `repo`: the repositories you can access, most recently
+    /// pushed first (archived ones left out).
+    fn choices(&self, req: ChoicesRequest) -> Result<Vec<Choice>> {
+        // `repo` (item field) and `repos` (the issues/prs query field).
+        if req.field != "repo" && req.field != "repos" {
+            bail!("no choices for `{}`", req.field);
         }
+        let c = Client::new(&req.config)?;
+        let mut out = vec![];
+        for page in 1..=5 {
+            let res = c.get(&format!("/user/repos?per_page=100&page={page}&sort=pushed&affiliation=owner,collaborator,organization_member"))?;
+            let repos = res.as_array().cloned().unwrap_or_default();
+            for r in &repos {
+                if r["archived"].as_bool().unwrap_or(false) {
+                    continue;
+                }
+                if let Some(name) = r["full_name"].as_str() {
+                    out.push(Choice::new(name, name));
+                }
+            }
+            if repos.len() < 100 {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    fn fetch(&self, req: FetchRequest) -> Result<Vec<Item>> {
+        Ok(self.fetch_page(req)?.items)
+    }
+
+    /// Incremental: the cursor is the latest `updated_at` seen, and the next
+    /// poll asks only for items updated since (GitHub's `updated:>=` and
+    /// `since`). The same item can come back once; kiwi's dedupe skips it.
+    fn fetch_page(&self, req: FetchRequest) -> Result<Page> {
+        let c = Client::new(&req.config)?;
+        let since = req.cursor.as_deref();
+        let items = match req.source.as_str() {
+            "issues" => self.search(&c, "issue", &req.query, since)?,
+            "prs" => self.search(&c, "pr", &req.query, since)?,
+            "notifications" => self.notifications(&c, &req.query, since)?,
+            other => bail!("unknown source `{other}`"),
+        };
+        let newest = items.iter().filter_map(|i| i.str("updated_at").map(String::from)).max();
+        let cursor = newest.or_else(|| req.cursor.clone());
+        Ok(Page { items, cursor })
+    }
+
+    /// The comment thread of an issue or pull request that is about to run.
+    fn enrich(&self, req: EnrichRequest) -> Result<Item> {
+        let mut item = req.item;
+        let (Some(repo), Some(n)) = (item.str("repo").map(String::from), item.fields.get("number").and_then(Value::as_i64)) else {
+            return Ok(item);
+        };
+        let c = Client::new(&req.config)?;
+        let res = c.get(&format!("/repos/{repo}/issues/{n}/comments?per_page=100"))?;
+        let comments: Vec<Value> = res
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|cm| json!({ "author": cm["user"]["login"], "body": cm["body"], "created_at": cm["created_at"] }))
+            .collect();
+        let text = comments
+            .iter()
+            .map(|cm| format!("**@{}** ({}):\n{}", cm["author"].as_str().unwrap_or("?"), cm["created_at"].as_str().unwrap_or(""), cm["body"].as_str().unwrap_or("")))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        item = item.field("comments", Value::Array(comments)).field("comments_text", text);
+        Ok(item)
     }
 
     fn act(&self, req: ActRequest) -> Result<Value> {

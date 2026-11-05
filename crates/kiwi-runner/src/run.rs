@@ -57,8 +57,61 @@ changed. Commit your work with git when you are done (do not push). Tools outsid
 network access outside the allowlist are blocked — if something is blocked, work around it or explain \
 what you needed in your final message. End with a short summary of what you did.";
 
+/// What a run's branch changes compared to its base, for actions and templates.
+#[derive(Debug, Clone, Default)]
+pub struct Changes {
+    pub commits: Vec<kiwi_connector_sdk::Commit>,
+    pub changed_files: Vec<String>,
+    pub diff_stat: Option<String>,
+    pub diff: Option<String>,
+}
+
+/// Largest diff handed to actions.
+const MAX_DIFF: usize = 200_000;
+
+pub fn changes(worktree: &Path, base: &str) -> Changes {
+    let range = format!("origin/{base}...HEAD");
+    let commits = git::git(worktree, &["log", "--reverse", "--format=%H%x1f%s", &format!("origin/{base}..HEAD")])
+        .map(|out| {
+            out.lines()
+                .filter_map(|l| l.split_once('\u{1f}'))
+                .map(|(sha, subject)| kiwi_connector_sdk::Commit { sha: sha.into(), subject: subject.into() })
+                .collect()
+        })
+        .unwrap_or_default();
+    let changed_files = git::git(worktree, &["diff", "--name-only", &range]).map(|o| o.lines().map(String::from).collect()).unwrap_or_default();
+    let diff_stat = git::git(worktree, &["diff", "--stat", &range]).ok().filter(|s| !s.is_empty());
+    let diff = git::git(worktree, &["diff", &range]).ok().filter(|s| !s.is_empty()).map(|mut d| {
+        if d.len() > MAX_DIFF {
+            let mut end = MAX_DIFF;
+            while !d.is_char_boundary(end) {
+                end -= 1;
+            }
+            d.truncate(end);
+            d.push_str("\n… (diff cut at 200 KB)\n");
+        }
+        d
+    });
+    Changes { commits, changed_files, diff_stat, diff }
+}
+
+/// Results of the actions that ran so far, as `actions.<connector>.<action>`.
+pub type Outputs = Map<String, Value>;
+
+fn record_output(outputs: &mut Outputs, connector: &str, action: &str, v: Value) {
+    let entry = outputs.entry(connector.to_string()).or_insert_with(|| Value::Object(Map::new()));
+    if let Value::Object(m) = entry {
+        m.insert(action.to_string(), v);
+    }
+}
+
 /// Template context for prompts and actions.
 pub fn context(env: &Env, req: &RunRequest, run: &Run) -> Value {
+    context_with(env, req, run, &Outputs::new(), &Changes::default())
+}
+
+/// [`context`] plus action results so far and the branch's changes.
+pub fn context_with(env: &Env, req: &RunRequest, run: &Run, actions: &Outputs, changes: &Changes) -> Value {
     let project = env.cfg.projects.get(&req.project);
     let mut item = Map::new();
     if let Some(i) = &req.item {
@@ -86,7 +139,11 @@ pub fn context(env: &Env, req: &RunRequest, run: &Run) -> Value {
             "cost_usd": run.cost_usd,
             "attempt": run.attempt,
             "retry_of": run.retry_of,
+            "commits": changes.commits,
+            "changed_files": changes.changed_files,
+            "diff_stat": changes.diff_stat,
         },
+        "actions": actions,
         "now": Local::now().to_rfc3339(),
     })
 }
@@ -148,7 +205,8 @@ pub fn execute(env: &Env, req: &RunRequest, mut run: Run) -> Result<Run> {
     // Failures that would only repeat themselves (budget used up, PR
     // creation after the work is done) are not retried.
     let mut retryable = true;
-    let result = execute_inner(env, req, &mut run, &db, &mut log, &mut retryable);
+    let mut outputs = Outputs::new();
+    let result = execute_inner(env, req, &mut run, &db, &mut log, &mut retryable, &mut outputs);
     if let Err(e) = result {
         run.status = RunStatus::Failed;
         run.reason = Some(format!("{e:#}"));
@@ -178,7 +236,12 @@ pub fn execute(env: &Env, req: &RunRequest, mut run: Run) -> Result<Run> {
         } else {
             req.automation.on_failure().unwrap_or_default()
         };
-        let errors = run_actions(env, req, &run, &specs, &mut log);
+        let base = env.cfg.projects.get(&req.project).map(|p| p.base.clone()).unwrap_or_default();
+        let changes = match run.worktree.as_deref().map(Path::new).filter(|w| w.exists()) {
+            Some(wt) if !specs.is_empty() => changes(wt, &base),
+            _ => Changes::default(),
+        };
+        let errors = run_actions(env, req, &run, &specs, &mut log, &mut outputs, &changes);
         if !errors.is_empty() {
             let msg = format!("action errors: {}", errors.join("; "));
             run.reason = Some(match run.reason.take() {
@@ -257,7 +320,15 @@ fn last_lines(s: &str, n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
-fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut RunLog, retryable: &mut bool) -> Result<()> {
+fn execute_inner(
+    env: &Env,
+    req: &RunRequest,
+    run: &mut Run,
+    db: &Db,
+    log: &mut RunLog,
+    retryable: &mut bool,
+    outputs: &mut Outputs,
+) -> Result<()> {
     let a = &req.automation;
     let project = env.cfg.project(&req.project)?.clone();
     let paths = &env.paths;
@@ -283,6 +354,16 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
             run.reason = Some(format!("precheck failed: {e:#}"));
             log.line(format!("skipped: precheck failed: {e:#}"));
             return Ok(());
+        }
+    }
+
+    // 1b. on_start actions (e.g. mark the item as in progress). A failure is
+    // logged but doesn't stop the run.
+    let on_start = a.on_start()?;
+    if !on_start.is_empty() {
+        let errors = run_actions(env, req, run, &on_start, log, outputs, &Changes::default());
+        if !errors.is_empty() {
+            log.line(format!("on_start errors (continuing): {}", errors.join("; ")));
         }
     }
 
@@ -407,7 +488,7 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
     }
 
     // 6. prompt + settings
-    let ctx = context(env, req, run);
+    let ctx = context_with(env, req, run, outputs, &Changes::default());
     let mut prompt = template::render(&a.prompt, &ctx)?;
     if let Some(skill) = &a.meta.skill {
         let name = skill.split_once(':').map(|(_, s)| s).unwrap_or(skill);
@@ -674,7 +755,7 @@ fn copy_dir(src: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn run_info(env: &Env, req: &RunRequest, run: &Run) -> RunInfo {
+pub fn run_info(env: &Env, req: &RunRequest, run: &Run, changes: &Changes) -> RunInfo {
     let project = env.cfg.projects.get(&req.project);
     RunInfo {
         id: run.id.clone(),
@@ -688,21 +769,37 @@ pub fn run_info(env: &Env, req: &RunRequest, run: &Run) -> RunInfo {
         repo: project.and_then(|p| p.repo.clone()),
         result: run.result.clone(),
         pr_url: run.pr_url.clone(),
+        commits: changes.commits.clone(),
+        changed_files: changes.changed_files.clone(),
+        diff_stat: changes.diff_stat.clone(),
+        diff: changes.diff.clone(),
     }
 }
 
-fn run_actions(env: &Env, req: &RunRequest, run: &Run, specs: &[ActionSpec], log: &mut RunLog) -> Vec<String> {
+fn run_actions(
+    env: &Env,
+    req: &RunRequest,
+    run: &Run,
+    specs: &[ActionSpec],
+    log: &mut RunLog,
+    outputs: &mut Outputs,
+    changes: &Changes,
+) -> Vec<String> {
     let mut errors = vec![];
-    let ctx = context(env, req, run);
     for spec in specs {
+        // Each action sees the results of the ones before it.
+        let ctx = context_with(env, req, run, outputs, changes);
         let res = (|| -> Result<Value> {
             let connector = env.registry.require(&spec.connector)?;
             let args = template::render_value(&spec.args, &ctx)?;
             let config = env.cfg.connector_config(&spec.connector)?;
-            connector.act(&spec.action, req.item.clone(), run_info(env, req, run), args, config)
+            connector.act(&spec.action, req.item.clone(), run_info(env, req, run, changes), args, config)
         })();
         match res {
-            Ok(v) => log.line(format!("action {}.{} ok {}", spec.connector, spec.action, if v.is_null() { String::new() } else { v.to_string() })),
+            Ok(v) => {
+                log.line(format!("action {}.{} ok {}", spec.connector, spec.action, if v.is_null() { String::new() } else { v.to_string() }));
+                record_output(outputs, &spec.connector, &spec.action, v);
+            }
             Err(e) => {
                 log.line(format!("action {}.{} failed: {e:#}", spec.connector, spec.action));
                 errors.push(format!("{}.{}: {e:#}", spec.connector, spec.action));

@@ -136,7 +136,7 @@ pub fn run(config_dir: &Path, cmd: Cmd) -> Result<()> {
                 println!("schedule:  {} (next: {})", s.describe(), s.next_after(chrono::Local::now()).map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or("-".into()));
             }
             let projects = a.target_projects(&env.cfg, &serde_json::json!({ "item": {} })).unwrap_or_default();
-            println!("projects:  {}", if a.meta.route.is_some() { format!("routed by {}", a.meta.route.as_deref().unwrap()) } else { projects.join(", ") });
+            println!("projects:  {}", match &a.meta.route { Some(r) => r.describe(), None => projects.join(", ") });
             println!("connectors:   {}", a.connectors().join(", "));
             if let Some(s) = &a.meta.skill {
                 println!("skill:     {s}");

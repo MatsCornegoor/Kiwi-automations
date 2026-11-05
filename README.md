@@ -157,6 +157,8 @@ A run that will be retried keeps its `on_failure` actions and its notification f
 
 Every run saves the whole Claude conversation: `~/.kiwi/logs/<run>.jsonl` is the raw stream-json, and `~/.kiwi/logs/<run>.md` is a readable transcript with the prompt, messages, thinking, every tool call and its full result. Open it with **Open transcript** on the run page or print it with `kiwi logs <run> --transcript`.
 
+**Routing.** With a source, `route` sends each item to its own project. It can be a template (`"{{ item.repo }}"`, which matches a project's `repo`) or a mapping from an item field to projects, set up in the app under **Where → Map a field**. There you pick, for example, a Todoist project from a list and the repo it goes to. Items without a mapping are skipped, show up once in Runs, and run as soon as you map them (or go to an `otherwise` project). Connectors declare mappable fields as `[[item_fields]]` and list their values through the `choices` call.
+
 Templates can use `item.*` (the connector's fields plus `id` and `rev`), `project.name/base/repo`, `run.id/branch/worktree/status/changed/pushed/result/cost_usd/attempt/retry_of`, `automation.name` and `now`.
 
 ## Connectors
@@ -171,6 +173,12 @@ mcp.json           optional; `{{ config.<key> }}` is filled from [connectors.<id
 ```
 
 Each `[[settings]]` entry (`key`, `label`, `kind = text|secret|url|number|bool`, `help`, `required`) becomes a field in the app's settings form for that connector.
+
+Connectors can also describe themselves; all of it is optional:
+- **Declared fields.** `[sources.<name>]` and `[actions.<name>]` declare query fields and action args (`text`, `textarea`, `number`, `bool`, `select`, `multi`, with defaults, help, fixed `options` or `choices` from the connector, and `depends_on`). The app shows them as forms and automations are checked against them.
+- **Incremental polls.** `fetch` can return a `cursor`. Kiwi sends it back on the next scheduled poll, so only changes are fetched. Todoist uses its sync API; GitHub uses `updated:>=`.
+- **`enrich`.** Adds details, such as the comment thread, to items that are about to run.
+- **Run changes.** Actions get the run's commits, changed files and diff, and each action's result is available to later ones as `{{ actions.<connector>.<action>.… }}`. `on_start` actions run when a run starts.
 
 **To build your own connector,** ask Claude Code through the [MCP server](#claude-code-mcp). It follows [docs/connector-guide.md](docs/connector-guide.md), which explains the protocol and manifest below. You can still add a connector you wrote yourself with **Add from folder…** or `kiwi connector add`.
 

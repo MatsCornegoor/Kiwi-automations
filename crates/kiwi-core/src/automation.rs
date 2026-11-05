@@ -32,9 +32,10 @@ pub struct Meta {
     /// `[a, b]`, `"*"` or a single project name.
     #[serde(default)]
     pub projects: Option<ProjectSel>,
-    /// Template rendering to a project name or `repo` (e.g. `{{item.repo}}`).
+    /// Pick the project per item: a template rendering to a project name or
+    /// `repo` (e.g. `{{item.repo}}`), or a mapping from an item field.
     #[serde(default)]
-    pub route: Option<String>,
+    pub route: Option<Route>,
     #[serde(default)]
     pub precheck: Option<String>,
     #[serde(default)]
@@ -66,6 +67,11 @@ pub struct Meta {
     /// Retry failed runs automatically.
     #[serde(default)]
     pub retry: Option<Retry>,
+    /// Actions when a run starts (after the precheck), e.g. mark a task as
+    /// in progress. Their results are available to the prompt and later
+    /// actions as `actions.<connector>.<action>`.
+    #[serde(default)]
+    pub on_start: Vec<BTreeMap<String, Value>>,
     #[serde(default)]
     pub on_success: Vec<BTreeMap<String, Value>>,
     #[serde(default)]
@@ -151,6 +157,133 @@ pub enum Retrigger {
     #[default]
     Never,
     OnChange,
+}
+
+/// How an item picks its project.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum Route {
+    /// `route: "{{ item.repo }}"`: renders to a project name or a project's repo.
+    Template(String),
+    /// `route: { field, map, otherwise }`.
+    Map(RouteMap),
+}
+
+/// Map the values of one item field to projects:
+///
+/// ```yaml
+/// route:
+///   field: project_id
+///   map:
+///     - { value: 6cqCW2H23RGPCVFP, label: The Youth - APP, project: app-heartheyouth }
+///   otherwise: website         # leave out to skip items that match nothing
+/// ```
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RouteMap {
+    /// The item field to look at, e.g. `project_id` or `repo`.
+    pub field: String,
+    #[serde(default)]
+    pub map: Vec<RouteRule>,
+    /// Project for items whose value has no rule; `None` skips them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub otherwise: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RouteRule {
+    #[serde(deserialize_with = "string_or_number")]
+    pub value: String,
+    /// The value's display name (e.g. the Todoist project's name), kept so
+    /// the mapping stays readable without asking the connector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub project: String,
+}
+
+impl RouteMap {
+    /// The item's value for `field`, as a string (numbers included).
+    pub fn value_of(&self, item_ctx: &Value) -> Option<String> {
+        match &item_ctx["item"][&self.field] {
+            Value::String(s) => Some(s.clone()),
+            Value::Null => None,
+            v => Some(v.to_string()),
+        }
+    }
+
+    /// The rule for a value (case-insensitive, so `HearTheYouth/x` matches `heartheyouth/x`).
+    pub fn rule(&self, value: &str) -> Option<&RouteRule> {
+        self.map.iter().find(|r| r.value.eq_ignore_ascii_case(value))
+    }
+}
+
+// By hand, so a mistake in a mapping reports what's wrong instead of
+// "did not match any variant".
+impl<'de> Deserialize<'de> for Route {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        use serde::de::Error;
+        match serde_yaml::Value::deserialize(d)? {
+            serde_yaml::Value::String(t) => Ok(Route::Template(t)),
+            v @ serde_yaml::Value::Mapping(_) => serde_yaml::from_value(v).map(Route::Map).map_err(D::Error::custom),
+            _ => Err(D::Error::custom("route must be a template string or a mapping with `field` and `map`")),
+        }
+    }
+}
+
+/// Accept `value: 42` as well as `value: "42"`.
+fn string_or_number<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    use serde::de::Error;
+    match serde_yaml::Value::deserialize(d)? {
+        serde_yaml::Value::String(s) => Ok(s),
+        serde_yaml::Value::Number(n) => Ok(n.to_string()),
+        serde_yaml::Value::Bool(b) => Ok(b.to_string()),
+        _ => Err(D::Error::custom("value must be text or a number")),
+    }
+}
+
+impl From<&str> for Route {
+    fn from(t: &str) -> Self {
+        Route::Template(t.to_string())
+    }
+}
+
+impl Route {
+    /// The template, for template routes.
+    pub fn template(&self) -> Option<&str> {
+        match self {
+            Route::Template(t) => Some(t),
+            Route::Map(_) => None,
+        }
+    }
+
+    /// Every project the route can send items to (for validation).
+    pub fn projects(&self) -> Vec<String> {
+        match self {
+            Route::Template(_) => vec![],
+            Route::Map(m) => m.map.iter().map(|r| r.project.clone()).chain(m.otherwise.clone()).collect(),
+        }
+    }
+
+    /// One line for lists: `The Youth - APP → app-heartheyouth, … · others skipped`.
+    pub fn describe(&self) -> String {
+        match self {
+            Route::Template(t) => format!("route {t}"),
+            Route::Map(m) => {
+                let rules: Vec<String> =
+                    m.map.iter().map(|r| format!("{} → {}", r.label.as_deref().unwrap_or(&r.value), r.project)).collect();
+                let rest = match &m.otherwise {
+                    Some(p) => format!("others → {p}"),
+                    None => "others skipped".into(),
+                };
+                if rules.is_empty() {
+                    rest
+                } else {
+                    format!("{} · {rest}", rules.join(", "))
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -324,6 +457,20 @@ impl Automation {
         if self.meta.projects.is_none() && self.meta.route.is_none() {
             bail!("set `projects` (list or \"*\") or `route`");
         }
+        if let Some(Route::Map(m)) = &self.meta.route {
+            if m.field.trim().is_empty() {
+                bail!("route.field is empty (the item field to map, e.g. `project_id`)");
+            }
+            if m.map.is_empty() && m.otherwise.is_none() {
+                bail!("route.map is empty: add a rule, or `otherwise` for all items");
+            }
+            for r in &m.map {
+                if r.value.trim().is_empty() || r.project.trim().is_empty() {
+                    bail!("every route.map rule needs a `value` and a `project`");
+                }
+            }
+        }
+        self.on_start()?;
         self.on_success()?;
         self.on_failure()?;
         if self.prompt.trim().is_empty() {
@@ -393,6 +540,10 @@ impl Automation {
         Some(grown.mul_f64(factor))
     }
 
+    pub fn on_start(&self) -> Result<Vec<ActionSpec>> {
+        ActionSpec::parse_list(&self.meta.on_start).context("on_start")
+    }
+
     pub fn on_success(&self) -> Result<Vec<ActionSpec>> {
         ActionSpec::parse_list(&self.meta.on_success).context("on_success")
     }
@@ -410,7 +561,7 @@ impl Automation {
         if let Some((p, _)) = self.meta.skill.as_deref().and_then(|s| s.split_once(':')) {
             out.push(p.to_string());
         }
-        for a in self.on_success().unwrap_or_default().into_iter().chain(self.on_failure().unwrap_or_default()) {
+        for a in self.on_start().unwrap_or_default().into_iter().chain(self.on_success().unwrap_or_default()).chain(self.on_failure().unwrap_or_default()) {
             out.push(a.connector);
         }
         out.sort();
@@ -428,7 +579,11 @@ impl Automation {
 
     /// Resolve the projects an item should run in.
     pub fn target_projects(&self, cfg: &KiwiConfig, item_ctx: &Value) -> Result<Vec<String>> {
-        if let Some(route) = &self.meta.route {
+        if let Some(Route::Map(m)) = &self.meta.route {
+            let rule = m.value_of(item_ctx).and_then(|v| m.rule(&v).map(|r| r.project.clone()));
+            return Ok(rule.or_else(|| m.otherwise.clone()).into_iter().collect());
+        }
+        if let Some(Route::Template(route)) = &self.meta.route {
             let value = crate::template::render(route, item_ctx)?;
             let value = value.trim();
             if value.is_empty() {
@@ -572,6 +727,40 @@ Fix {{item.title}}.
     }
 
     #[test]
+    fn route_map() {
+        let cfg = KiwiConfig::parse("[projects.app]\npath = \"/a\"\n[projects.book]\npath = \"/b\"\n").unwrap();
+        let text = "---\ntrigger:\n  source: todoist.tasks\nroute:\n  field: project_id\n  map:\n    - { value: P1, label: The App, project: app }\n    - { value: 42, project: book }\n---\nDo it\n";
+        let a = Automation::parse(Path::new("m.md"), text).unwrap();
+        let to = |v: serde_json::Value| a.target_projects(&cfg, &serde_json::json!({ "item": { "project_id": v } })).unwrap();
+        assert_eq!(to("P1".into()), ["app"]);
+        assert_eq!(to("p1".into()), ["app"], "case-insensitive");
+        assert_eq!(to(42.into()), ["book"], "numbers match their text");
+        assert!(to("other".into()).is_empty(), "unmatched items are skipped by default");
+        assert!(to(serde_json::Value::Null).is_empty());
+        assert_eq!(a.meta.route.as_ref().unwrap().describe(), "The App → app, 42 → book · others skipped");
+
+        // `otherwise` catches the rest; the file round-trips.
+        let with = text.replace("---\nDo it", "  otherwise: book\n---\nDo it");
+        let b = Automation::parse(Path::new("m.md"), &with).unwrap();
+        assert_eq!(b.target_projects(&cfg, &serde_json::json!({ "item": { "project_id": "x" } })).unwrap(), ["book"]);
+        let again = Automation::parse(Path::new("m.md"), &to_markdown(&b.meta, &b.prompt)).unwrap();
+        assert_eq!(again.meta.route, b.meta.route);
+
+        // Templates still work.
+        let t = Automation::parse(Path::new("t.md"), "---\nroute: \"{{ item.p }}\"\n---\nx\n").unwrap();
+        assert!(matches!(t.meta.route, Some(Route::Template(_))));
+
+        for bad in [
+            "route:\n  field: \"\"\n  map: [{ value: a, project: app }]\n",
+            "route:\n  field: project_id\n",
+            "route:\n  field: project_id\n  map: [{ value: a, project: \"\" }]\n",
+            "route:\n  field: project_id\n  map: [{ value: a, project: app, extra: 1 }]\n",
+        ] {
+            assert!(Automation::parse(Path::new("x.md"), &format!("---\n{bad}---\nx\n")).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn routing() {
         let cfg = KiwiConfig::parse(
             "[projects.webshop]\npath='/x'\nrepo='me/webshop'\n[projects.api]\npath='/y'",
@@ -625,6 +814,7 @@ impl Default for Meta {
             pull_request: None,
             no_changes: NoChanges::Succeed,
             retry: None,
+            on_start: vec![],
             on_success: vec![],
             on_failure: vec![],
             cleanup: Cleanup::KeepIfChanged,
@@ -668,8 +858,10 @@ pub fn to_markdown(meta: &Meta, prompt: &str) -> String {
     if meta.retrigger != Retrigger::Never {
         m.insert(s("retrigger"), kebab(&meta.retrigger));
     }
-    if let Some(r) = meta.route.as_deref().filter(|r| !r.trim().is_empty()) {
+    if let Some(Route::Template(r)) = meta.route.as_ref().filter(|r| !matches!(r, Route::Template(t) if t.trim().is_empty())) {
         m.insert(s("route"), s(r));
+    } else if let Some(Route::Map(rm)) = &meta.route {
+        m.insert(s("route"), serde_yaml::to_value(rm).unwrap_or(Y::Null));
     } else {
         match &meta.projects {
             Some(ProjectSel::One(p)) => {
@@ -735,7 +927,7 @@ pub fn to_markdown(meta: &Meta, prompt: &str) -> String {
         opt(&mut rm, "delay", &r.delay);
         m.insert(s("retry"), Y::Mapping(rm));
     }
-    for (key, list) in [("on_success", &meta.on_success), ("on_failure", &meta.on_failure)] {
+    for (key, list) in [("on_start", &meta.on_start), ("on_success", &meta.on_success), ("on_failure", &meta.on_failure)] {
         if !list.is_empty() {
             m.insert(s(key), serde_yaml::to_value(list).unwrap_or(Y::Null));
         }
@@ -772,7 +964,7 @@ mod form_tests {
         let text = to_markdown(&meta, "Fix {{ item.title }}");
         let a = Automation::parse(Path::new("x.md"), &text).unwrap();
         assert_eq!(a.meta.trigger.query["label"], "claude");
-        assert_eq!(a.meta.route.as_deref(), Some("{{ item.repo }}"));
+        assert_eq!(a.meta.route.as_ref().and_then(Route::template), Some("{{ item.repo }}"));
         assert_eq!(a.meta.claude.max_budget_usd, Some(2.5));
         assert_eq!(a.meta.isolation, IsolationMode::Strict);
         assert_eq!(a.on_success().unwrap()[0].action, "comment");
