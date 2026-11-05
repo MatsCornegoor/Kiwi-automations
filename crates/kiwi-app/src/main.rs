@@ -67,7 +67,12 @@ fn main() -> anyhow::Result<()> {
         .with_inner_size([1180.0, 800.0])
         .with_min_inner_size([820.0, 520.0])
         .with_icon(Arc::new(egui::IconData { rgba: icon::app_icon(icon_size), width: icon_size, height: icon_size }))
-        .with_visible(!background);
+        .with_visible(!background)
+        // No title bar: content runs to the top edge and the traffic-light
+        // buttons float over the sidebar (see `app::TITLEBAR_HEIGHT`).
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false)
+        .with_title_shown(false);
     let options = eframe::NativeOptions { viewport, persist_window: screenshot.is_none(), ..Default::default() };
     let opts = app::Options { config_dir, page, screenshot };
     eframe::run_native("Kiwi", options, Box::new(move |cc| Ok(Box::new(app::KiwiApp::new(cc, opts)))))

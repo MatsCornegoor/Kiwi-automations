@@ -31,6 +31,10 @@ pub enum Page {
     Settings,
 }
 
+/// Height of the area where the hidden title bar was. The window buttons
+/// sit in it, and dragging it moves the window.
+pub const TITLEBAR_HEIGHT: f32 = 28.0;
+
 /// Results from worker threads.
 pub enum Msg {
     Toast(String, bool),
@@ -366,7 +370,8 @@ impl KiwiApp {
     }
 
     fn nav(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(10.0);
+        // Room for the window buttons, which float over the sidebar.
+        ui.add_space(TITLEBAR_HEIGHT);
         ui.horizontal(|ui| {
             let p = widgets::pal(ui);
             let (rect, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
@@ -556,7 +561,7 @@ impl eframe::App for KiwiApp {
             )
             .show(ui, |ui| self.nav(ui));
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin { left: 32, right: 0, top: 24, bottom: 10 }))
+            .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin { left: 32, right: 0, top: 36, bottom: 10 }))
             .show(ui, |ui| {
                 if let Some(err) = self.env_error.clone() {
                     ui.set_max_width(ui.available_width() - 32.0);
@@ -607,5 +612,15 @@ impl eframe::App for KiwiApp {
                 });
             });
         self.toasts(&ctx);
+        // The top strip stands in for the hidden title bar: drag to move the
+        // window, double-click to zoom. Added last so it wins in that strip.
+        let strip = egui::Rect::from_min_size(ctx.content_rect().min, egui::vec2(ctx.content_rect().width(), TITLEBAR_HEIGHT));
+        let r = ui.interact(strip, egui::Id::unique("titlebar-drag"), egui::Sense::click_and_drag());
+        if r.double_clicked() {
+            let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+        } else if r.drag_started() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
     }
 }
