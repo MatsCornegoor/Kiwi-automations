@@ -2,7 +2,7 @@
 
 use crate::app::{FlowApp, Page};
 use crate::events::Event;
-use crate::widgets::{self, card, ERR, OK};
+use crate::widgets::{self, card, ERR, OK, WARN};
 use eframe::egui::{self, ComboBox, Grid, RichText, Ui};
 use flow_core::db::{Run, RunStatus};
 use std::path::{Path, PathBuf};
@@ -52,6 +52,12 @@ impl FlowApp {
                         }
                         if let Some(i) = &r.item_id {
                             note.push(i.clone());
+                        }
+                        if r.attempt > 1 {
+                            note.push(format!("attempt {}", r.attempt));
+                        }
+                        if let Some(at) = r.retry_at {
+                            note.push(format!("retry {}", widgets::ago(at)));
                         }
                         if let Some(reason) = &r.reason {
                             note.push(reason.chars().take(90).collect());
@@ -161,6 +167,15 @@ impl FlowApp {
             ui.colored_label(ERR, format!("No run {}", view.id));
             return;
         };
+        // The run that retried this one (started by the engine later on).
+        let retried_by: Option<String> = if run.retry_at.is_some() || run.status == RunStatus::Failed {
+            env.db().ok().and_then(|db| db.retried_by(&run.id).ok().flatten()).map(|r| r.id)
+        } else {
+            None
+        };
+        let transcript = env.paths.transcript_file(&run.id);
+        let has_transcript = transcript.exists();
+        let mut open_id: Option<String> = None;
 
         let mut action: Option<&str> = None;
         if widgets::back_link(ui, "Runs").clicked() {
@@ -185,6 +200,12 @@ impl FlowApp {
                 if ui.button("Show logs").clicked() {
                     action = Some("logs");
                 }
+                if has_transcript && ui.button("Open transcript").on_hover_text("The whole conversation as Markdown").clicked() {
+                    action = Some("transcript");
+                }
+                if run.retry_at.is_some() && retried_by.is_none() && ui.button("Cancel retry").clicked() {
+                    action = Some("cancel_retry");
+                }
             });
         });
         ui.add_space(6.0);
@@ -202,6 +223,27 @@ impl FlowApp {
                 }
                 ui.end_row();
                 kv(ui, "Project", run.project.clone());
+                if run.attempt > 1 || run.retry_at.is_some() || retried_by.is_some() {
+                    ui.label(RichText::new("Attempt").weak());
+                    ui.horizontal(|ui| {
+                        ui.label(run.attempt.to_string());
+                        if let Some(prev) = &run.retry_of {
+                            ui.weak("· retry of");
+                            if ui.link(RichText::new(prev).monospace()).clicked() {
+                                open_id = Some(prev.clone());
+                            }
+                        }
+                        if let Some(next) = &retried_by {
+                            ui.weak("· retried as");
+                            if ui.link(RichText::new(next).monospace()).clicked() {
+                                open_id = Some(next.clone());
+                            }
+                        } else if let Some(at) = run.retry_at {
+                            ui.colored_label(WARN, format!("· retrying {} ({})", widgets::ago(at), at.format("%H:%M:%S")));
+                        }
+                    });
+                    ui.end_row();
+                }
                 let item: Option<flow_connector_sdk::Item> = run.item_json.as_deref().and_then(|s| serde_json::from_str(s).ok());
                 if let Some(item) = &item {
                     ui.label(RichText::new("Item").weak());
@@ -281,9 +323,22 @@ impl FlowApp {
                     ui.add_space(4.0);
                 }
                 if !run.status.is_final() {
+                    // Time since Claude last wrote anything (stall detection
+                    // stops the run after the automation's stall timeout).
+                    let idle = std::fs::metadata(env.paths.log_file(&run.id))
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok());
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.weak("running…");
+                        match idle {
+                            Some(d) if d.as_secs() >= 120 => {
+                                ui.colored_label(WARN, format!("running… no output for {}m", d.as_secs() / 60));
+                            }
+                            _ => {
+                                ui.weak("running…");
+                            }
+                        }
                     });
                 }
             }
@@ -318,7 +373,24 @@ impl FlowApp {
             Some("logs") => {
                 let _ = crate::pages::open_path(&env.paths.logs_dir());
             }
+            Some("transcript") => {
+                if let Err(e) = crate::pages::open_path(&transcript) {
+                    self.toast(format!("{e:#}"), true);
+                }
+            }
+            Some("cancel_retry") => match env.db().and_then(|db| db.cancel_retry(&run.id, "retry cancelled")) {
+                Ok(()) => {
+                    if let Some(v) = self.run_view.as_mut() {
+                        v.run = None;
+                    }
+                    self.toast("Retry cancelled", false);
+                }
+                Err(e) => self.toast(format!("{e:#}"), true),
+            },
             _ => {}
+        }
+        if let Some(id) = open_id {
+            self.open_run(&id);
         }
     }
 }

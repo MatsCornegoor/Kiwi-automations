@@ -3,7 +3,8 @@
 use crate::widgets::split_lines;
 use anyhow::{bail, Result};
 use flow_core::automation::{
-    self, Automation, Cleanup, IsolationMode, Meta, ProjectSel, Retrigger, SessionMode, DEFAULT_ALLOWED_TOOLS,
+    self, Automation, Cleanup, IsolationMode, Meta, NoChanges, ProjectSel, Retrigger, Retry, SessionMode,
+    DEFAULT_ALLOWED_TOOLS,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -103,6 +104,11 @@ pub struct AutomationForm {
     /// Max spend per run in USD; 0 means no limit.
     pub budget: f64,
     pub timeout: String,
+    /// Empty means the default (15m); `off` disables it.
+    pub stall_timeout: String,
+    /// Extra attempts after a failed run; 0 means no retries.
+    pub retries: u32,
+    pub retry_delay: String,
     pub custom_tools: bool,
     pub allowed_tools: String,
     pub denied_tools: String,
@@ -117,6 +123,7 @@ pub struct AutomationForm {
     pub pull_request: bool,
     pub pr_draft: bool,
     pub cleanup: Cleanup,
+    pub no_changes: NoChanges,
 
     pub on_success: Vec<ActionRow>,
     pub on_failure: Vec<ActionRow>,
@@ -253,6 +260,9 @@ impl AutomationForm {
             custom_model: c.model.as_deref().is_some_and(|m| !MODEL_PRESETS.contains(&m)),
             budget: c.max_budget_usd.unwrap_or(0.0),
             timeout: c.timeout.clone().unwrap_or_default(),
+            stall_timeout: c.stall_timeout.clone().unwrap_or_default(),
+            retries: m.retry.as_ref().map(|r| r.max).unwrap_or(0),
+            retry_delay: m.retry.as_ref().and_then(|r| r.delay.clone()).unwrap_or_default(),
             custom_tools: c.allowed_tools.is_some(),
             allowed_tools: c
                 .allowed_tools
@@ -269,6 +279,7 @@ impl AutomationForm {
             pull_request: m.pull_request.is_some(),
             pr_draft: m.pull_request.as_ref().map(|p| p.draft).unwrap_or(true),
             cleanup: m.cleanup.clone(),
+            no_changes: m.no_changes.clone(),
             on_success: action_rows(&m.on_success),
             on_failure: action_rows(&m.on_failure),
             prompt: prompt.trim().to_string(),
@@ -355,6 +366,9 @@ impl AutomationForm {
         m.claude.model = Self::opt(&self.model);
         m.claude.max_budget_usd = (self.budget > 0.0).then_some(self.budget);
         m.claude.timeout = Self::opt(&self.timeout);
+        m.claude.stall_timeout = Self::opt(&self.stall_timeout);
+        m.retry = (self.retries > 0).then(|| Retry { max: self.retries, delay: Self::opt(&self.retry_delay) });
+        m.no_changes = self.no_changes.clone();
         m.claude.allowed_tools = self.custom_tools.then(|| split_lines(&self.allowed_tools));
         m.claude.denied_tools = split_lines(&self.denied_tools);
         m.claude.allowed_domains = split_lines(&self.allowed_domains);

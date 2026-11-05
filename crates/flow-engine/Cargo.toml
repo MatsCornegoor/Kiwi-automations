@@ -15,3 +15,6 @@ flow-core.workspace = true
 flow-runner.workspace = true
 flow-connector-sdk.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+
+[dev-dependencies]
+tempfile = "3"

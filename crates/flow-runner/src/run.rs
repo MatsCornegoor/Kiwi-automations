@@ -5,7 +5,7 @@ use crate::claude::{self, Invocation, Session};
 use crate::{git, isolation, notify};
 use anyhow::{bail, Context, Result};
 use chrono::Local;
-use flow_core::automation::{ActionSpec, Cleanup, IsolationMode, SessionMode};
+use flow_core::automation::{ActionSpec, Cleanup, IsolationMode, NoChanges, SessionMode};
 use flow_core::db::{new_run_id, Run, RunStatus};
 use flow_core::paths::canonical;
 use flow_core::connector::Registry;
@@ -82,6 +82,8 @@ pub fn context(env: &Env, req: &RunRequest, run: &Run) -> Value {
             "pr_url": run.pr_url,
             "result": run.result,
             "cost_usd": run.cost_usd,
+            "attempt": run.attempt,
+            "retry_of": run.retry_of,
         },
         "now": Local::now().to_rfc3339(),
     })
@@ -94,6 +96,17 @@ pub fn prepare(env: &Env, req: &RunRequest) -> Result<Run> {
         run.item_id = Some(i.id.clone());
         run.item_json = Some(serde_json::to_string(i)?);
     }
+    env.db()?.insert_run(&run)?;
+    Ok(run)
+}
+
+/// Insert the queued retry of the failed run `prev`.
+pub fn prepare_retry(env: &Env, req: &RunRequest, prev: &Run) -> Result<Run> {
+    let mut run = Run::new(new_run_id(), &req.automation.name, &req.project);
+    run.item_id = prev.item_id.clone();
+    run.item_json = prev.item_json.clone();
+    run.attempt = prev.attempt + 1;
+    run.retry_of = Some(prev.id.clone());
     env.db()?.insert_run(&run)?;
     Ok(run)
 }
@@ -127,15 +140,37 @@ pub fn execute(env: &Env, req: &RunRequest, mut run: Run) -> Result<Run> {
     db.update_run(&run)?;
     log.line(format!("run {} — automation `{}`, project `{}`", run.id, req.automation.name, req.project));
 
-    let result = execute_inner(env, req, &mut run, &db, &mut log);
+    if run.attempt > 1 {
+        log.line(format!("attempt {} (retry of {})", run.attempt, run.retry_of.as_deref().unwrap_or("?")));
+    }
+    // Failures that would only repeat themselves (budget used up, PR
+    // creation after the work is done) are not retried.
+    let mut retryable = true;
+    let result = execute_inner(env, req, &mut run, &db, &mut log, &mut retryable);
     if let Err(e) = result {
         run.status = RunStatus::Failed;
         run.reason = Some(format!("{e:#}"));
         log.line(format!("failed: {e:#}"));
     }
 
-    // Actions run for succeeded and failed runs (not skipped ones).
-    if run.status == RunStatus::Succeeded || run.status == RunStatus::Failed {
+    if run.status == RunStatus::Failed && retryable {
+        if let Some(delay) = req.automation.retry_delay(run.attempt, &run.id) {
+            let at = Local::now() + chrono::Duration::from_std(delay).unwrap_or_default();
+            run.retry_at = Some(at);
+            log.line(format!(
+                "retrying at {} (attempt {} of {})",
+                at.format("%H:%M:%S"),
+                run.attempt + 1,
+                req.automation.meta.retry.as_ref().map(|r| r.max + 1).unwrap_or(0)
+            ));
+        }
+    }
+
+    // Actions run for succeeded and failed runs (not skipped ones). A run
+    // that will be retried saves its on_failure actions for the last attempt.
+    if run.retry_at.is_some() {
+        log.line("on_failure actions wait for the last attempt");
+    } else if run.status == RunStatus::Succeeded || run.status == RunStatus::Failed {
         let specs = if run.status == RunStatus::Succeeded {
             req.automation.on_success().unwrap_or_default()
         } else {
@@ -158,7 +193,7 @@ pub fn execute(env: &Env, req: &RunRequest, mut run: Run) -> Result<Run> {
     run.finished_at = Some(Local::now());
     db.update_run(&run)?;
     log.line(format!("finished: {}", run.status.as_str()));
-    if env.cfg.notify && run.status != RunStatus::Skipped {
+    if env.cfg.notify && run.status != RunStatus::Skipped && run.retry_at.is_none() {
         notify::send(
             &format!("flow: {} {}", req.automation.name, run.status.as_str()),
             &format!(
@@ -220,7 +255,7 @@ fn last_lines(s: &str, n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
-fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut RunLog) -> Result<()> {
+fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut RunLog, retryable: &mut bool) -> Result<()> {
     let a = &req.automation;
     let project = env.cfg.project(&req.project)?.clone();
     let paths = &env.paths;
@@ -421,22 +456,37 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
         },
         wrapper: wrapper.clone(),
         timeout: a.timeout(),
+        stall_timeout: a.stall_timeout(),
         log_file: paths.log_file(&run.id),
         stderr_file: paths.stderr_file(&run.id),
     };
+    // HEAD before Claude starts, to tell whether this run added commits
+    // (a reused worktree already has commits from earlier runs).
+    let start_head = git::git(&worktree, &["rev-parse", "HEAD"]).ok();
+    // Uncommitted files from the setup script (or an earlier run) are not
+    // Claude's work: only differences from this snapshot count.
+    let start_state = git::uncommitted_state(&worktree).ok();
     log.line(format!("starting claude ({})", claude_bin.display()));
     let out = inv.run()?;
+    let title = format!("Run {} · {} · {}", run.id, a.name, req.project);
+    match crate::transcript::write(&title, &inv.prompt, &inv.log_file, &paths.transcript_file(&run.id)) {
+        Ok(()) => log.line(format!("transcript {}", paths.transcript_file(&run.id).display())),
+        Err(e) => log.line(format!("writing the transcript failed: {e}")),
+    }
     run.session_id = out.session_id.clone();
     run.cost_usd = out.cost_usd;
     run.turns = out.turns;
     run.result = out.result.clone();
     log.line(format!(
-        "claude finished: exit_ok={} error={} timed_out={} turns={:?} cost={:?} denials={}",
-        out.exit_ok, out.is_error, out.timed_out, out.turns, out.cost_usd, out.permission_denials
+        "claude finished: exit_ok={} error={} timed_out={} stalled={} turns={:?} cost={:?} denials={}",
+        out.exit_ok, out.is_error, out.timed_out, out.stalled, out.turns, out.cost_usd, out.permission_denials
     ));
 
     // 8. outcome
-    let mut dirty = git::is_dirty(&worktree).unwrap_or(false);
+    let mut dirty = match &start_state {
+        Some(before) => git::uncommitted_state(&worktree).map(|now| &now != before).unwrap_or(false),
+        None => git::is_dirty(&worktree).unwrap_or(false),
+    };
     if dirty && a.meta.autocommit && out.result.is_some() {
         match git::commit_all(&worktree, &format!("flow: uncommitted changes from run {}", run.id)) {
             Ok(()) => {
@@ -451,11 +501,32 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
     if dirty {
         log.line("worktree has uncommitted changes");
     }
-    if out.succeeded() {
+    let new_commits = match &start_head {
+        Some(h) => git::git(&worktree, &["rev-list", "--count", &format!("{h}..HEAD")]).ok().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0),
+        None => ahead,
+    };
+    let made_changes = new_commits > 0 || dirty;
+    log.line(format!("new commits in this run: {new_commits}"));
+    if out.succeeded() && !made_changes && a.meta.no_changes != NoChanges::Succeed {
+        let why = "Claude finished without committing any changes";
+        log.line(why);
+        if a.meta.no_changes == NoChanges::Skip {
+            run.status = RunStatus::Skipped;
+            run.reason = Some(format!("no changes: {why}"));
+        } else {
+            run.status = RunStatus::Failed;
+            run.reason = Some(format!("no changes: {why}"));
+        }
+    } else if out.succeeded() {
         run.status = RunStatus::Succeeded;
     } else {
         run.status = RunStatus::Failed;
-        run.reason = Some(if out.timed_out {
+        if out.subtype.as_deref().is_some_and(|s| s.contains("budget")) {
+            *retryable = false;
+        }
+        run.reason = Some(if out.stalled {
+            format!("stalled: no output from Claude for {}", humanize(a.stall_timeout().unwrap_or_default()))
+        } else if out.timed_out {
             format!("timed out after {}", humanize(a.timeout()))
         } else if out.result.is_none() {
             format!("claude exited without a result: {}", out.stderr_tail.lines().last().unwrap_or("no output"))
@@ -488,6 +559,8 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
                 }
                 Err(e) => {
                     log.line(format!("pull request failed: {e:#}"));
+                    // Retrying would redo Claude's finished work.
+                    *retryable = false;
                     run.status = RunStatus::Failed;
                     run.reason = Some(format!("pull request: {e:#}"));
                 }
@@ -511,7 +584,12 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
 }
 
 fn humanize(d: Duration) -> String {
-    format!("{}m", d.as_secs() / 60)
+    let s = d.as_secs();
+    if s < 60 || !s.is_multiple_of(60) {
+        format!("{s}s")
+    } else {
+        format!("{}m", s / 60)
+    }
 }
 
 /// Merge the MCP configs of used connectors into the run's mcp.json. Returns

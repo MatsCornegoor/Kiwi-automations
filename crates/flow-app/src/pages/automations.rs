@@ -4,7 +4,7 @@ use crate::app::{FlowApp, Page};
 use crate::form::{ProjectsMode, QueryRow, ScheduleMode, TriggerKind, WEEKDAYS};
 use crate::widgets::{self, card, section_title, settings_block, settings_row, settings_section, ERR};
 use eframe::egui::{self, ComboBox, RichText, TextEdit, Ui};
-use flow_core::automation::{Automation, Cleanup, IsolationMode, SessionMode};
+use flow_core::automation::{Automation, Cleanup, IsolationMode, NoChanges, SessionMode};
 use flow_core::db::RunFilter;
 
 const MODELS: [(&str, &str); 5] = [("", "Default"), ("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku"), ("\u{0}custom", "Custom")];
@@ -340,6 +340,23 @@ impl FlowApp {
             settings_row(ui, false, "Timeout", Some("Stop a run that takes longer than this."), |ui| {
                 ui.add(TextEdit::singleline(&mut form.timeout).hint_text("60m (default)").desired_width(120.0));
             });
+            settings_row(ui, false, "Stall timeout", Some("Stop a run when Claude shows no activity for this long. off disables it."), |ui| {
+                ui.add(TextEdit::singleline(&mut form.stall_timeout).hint_text("15m (default)").desired_width(120.0));
+            });
+            settings_row(
+                ui,
+                false,
+                "Retries",
+                Some("Run a failed run again, waiting twice as long before each next try. Budget stops and pull request errors are not retried."),
+                |ui| {
+                    let suffix = if form.retries == 1 { " retry" } else { " retries" };
+                    ui.add(egui::DragValue::new(&mut form.retries).speed(0.05).range(0..=5).suffix(suffix));
+                    if form.retries > 0 {
+                        ui.label(RichText::new("after").weak());
+                        ui.add(TextEdit::singleline(&mut form.retry_delay).hint_text("1m").desired_width(70.0));
+                    }
+                },
+            );
             settings_row(ui, false, "Isolation", Some("Strict runs the whole Claude process in a sandbox with a network proxy."), |ui| {
                 widgets::segmented(ui, &mut form.isolation, &[(IsolationMode::Standard, "Standard"), (IsolationMode::Strict, "Strict")]);
             });
@@ -381,6 +398,9 @@ impl FlowApp {
                     widgets::toggle(ui, &mut form.pr_draft);
                 });
             }
+            settings_row(ui, false, "No changes", Some("What a run counts as when Claude made no commits and left no changes."), |ui| {
+                widgets::segmented(ui, &mut form.no_changes, &[(NoChanges::Succeed, "Succeeded"), (NoChanges::Skip, "Skipped"), (NoChanges::Fail, "Failed")]);
+            });
             settings_row(ui, false, "Worktree", Some("What to do with the run's worktree afterwards."), |ui| {
                 widgets::segmented(ui, &mut form.cleanup, &[(Cleanup::KeepIfChanged, "Keep if changed"), (Cleanup::Keep, "Always keep"), (Cleanup::Delete, "Delete")]);
             });

@@ -5,7 +5,8 @@ use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use wait_timeout::ChildExt;
 
 #[derive(Debug, Clone)]
@@ -30,6 +31,8 @@ pub struct Invocation {
     /// Optional wrapper, e.g. `sandbox-exec -f profile.sb`.
     pub wrapper: Option<(PathBuf, Vec<String>)>,
     pub timeout: Duration,
+    /// Kill the session when it writes no output for this long.
+    pub stall_timeout: Option<Duration>,
     pub log_file: PathBuf,
     pub stderr_file: PathBuf,
 }
@@ -38,6 +41,8 @@ pub struct Invocation {
 pub struct Outcome {
     pub exit_ok: bool,
     pub timed_out: bool,
+    /// Killed because it produced no output for `stall_timeout`.
+    pub stalled: bool,
     pub is_error: bool,
     pub session_id: Option<String>,
     pub cost_usd: Option<f64>,
@@ -50,7 +55,7 @@ pub struct Outcome {
 
 impl Outcome {
     pub fn succeeded(&self) -> bool {
-        self.exit_ok && !self.is_error && !self.timed_out && self.result.is_some()
+        self.exit_ok && !self.is_error && !self.timed_out && !self.stalled && self.result.is_some()
     }
 }
 
@@ -125,10 +130,14 @@ impl Invocation {
 
         let stdout = child.stdout.take().context("claude stdout")?;
         let log_path = self.log_file.clone();
+        let started = Instant::now();
+        let last_output = Arc::new(Mutex::new(started));
+        let last = last_output.clone();
         let reader = std::thread::spawn(move || -> Outcome {
             let mut out = Outcome::default();
             let mut log = std::fs::File::create(&log_path).ok();
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                *last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
                 if let Some(f) = log.as_mut() {
                     let _ = writeln!(f, "{line}");
                     let _ = f.flush();
@@ -138,16 +147,32 @@ impl Invocation {
             out
         });
 
-        let status = match child.wait_timeout(self.timeout)? {
-            Some(s) => Some(s),
-            None => {
-                let _ = child.kill();
-                let _ = child.wait();
-                None
+        // Wait in short steps so a silent session can be stopped early.
+        let mut stalled = false;
+        let status = loop {
+            let elapsed = started.elapsed();
+            if elapsed >= self.timeout {
+                break None;
+            }
+            let step = (self.timeout - elapsed).min(Duration::from_secs(1));
+            if let Some(s) = child.wait_timeout(step)? {
+                break Some(s);
+            }
+            if let Some(limit) = self.stall_timeout {
+                let idle = last_output.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
+                if idle >= limit {
+                    stalled = true;
+                    break None;
+                }
             }
         };
+        if status.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         let mut out = reader.join().unwrap_or_default();
-        out.timed_out = status.is_none();
+        out.stalled = stalled;
+        out.timed_out = status.is_none() && !stalled;
         out.exit_ok = status.is_some_and(|s| s.success());
         out.stderr_tail = tail(&self.stderr_file, 2000);
         Ok(out)
@@ -273,6 +298,56 @@ mod tests {
         assert!(o.succeeded());
     }
 
+    #[cfg(unix)]
+    fn fake_claude(dir: &Path, script: &str) -> Invocation {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("claude");
+        std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Invocation {
+            claude_bin: bin,
+            cwd: dir.into(),
+            prompt: "hi".into(),
+            settings_file: dir.join("s.json"),
+            mcp_file: None,
+            model: None,
+            max_budget_usd: None,
+            append_system_prompt: None,
+            session: Session::New("u".into()),
+            env: vec![("PATH".into(), "/usr/bin:/bin".into())],
+            wrapper: None,
+            timeout: Duration::from_secs(30),
+            stall_timeout: Some(Duration::from_secs(2)),
+            log_file: dir.join("log.jsonl"),
+            stderr_file: dir.join("stderr"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stops_a_silent_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let inv = fake_claude(dir.path(), r#"echo '{"type":"system","subtype":"init","session_id":"s"}'; exec sleep 20"#);
+        let t = Instant::now();
+        let out = inv.run().unwrap();
+        assert!(out.stalled && !out.timed_out && !out.succeeded());
+        assert!(t.elapsed() < Duration::from_secs(10), "took {:?}", t.elapsed());
+        assert_eq!(out.session_id.as_deref(), Some("s"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_keeps_a_session_alive() {
+        let dir = tempfile::tempdir().unwrap();
+        let inv = fake_claude(
+            dir.path(),
+            r#"for i in 1 2 3 4; do echo '{"type":"system"}'; sleep 1; done
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'"#,
+        );
+        let out = inv.run().unwrap();
+        assert!(!out.stalled && out.succeeded(), "{out:?}");
+    }
+
     #[test]
     fn uuid_shape() {
         let u = uuid_v4();
@@ -296,6 +371,7 @@ mod tests {
             env: vec![],
             wrapper: None,
             timeout: Duration::from_secs(1),
+            stall_timeout: None,
             log_file: "/tmp/x".into(),
             stderr_file: "/tmp/y".into(),
         };

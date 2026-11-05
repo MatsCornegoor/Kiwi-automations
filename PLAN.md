@@ -72,6 +72,7 @@ connectors/
   runs/<run-id>/settings.json    # generated Claude settings
   runs/<run-id>/mcp.json         # merged connector MCP config
   logs/<run-id>.jsonl            # claude stream-json output
+  logs/<run-id>.md               # readable transcript of the session
   flow.db                        # SQLite: seen items, runs, schedules
 ```
 

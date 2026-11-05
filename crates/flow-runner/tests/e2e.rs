@@ -193,3 +193,84 @@ fn pull_request_via_flow_pr_skill() {
     let tracked = std::process::Command::new("git").arg("-C").arg(wt).args(["ls-files"]).output().unwrap();
     assert!(!String::from_utf8_lossy(&tracked.stdout).contains(".flow"));
 }
+
+const FAKE_CLAUDE_NOOP: &str = r#"#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"11111111-2222-4333-8444-555555555555"}'
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Nothing to do here."}]}}'
+echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.01,"num_turns":1,"result":"Nothing to do.","session_id":"11111111-2222-4333-8444-555555555555"}'
+"#;
+
+const FAKE_CLAUDE_ERROR: &str = r#"#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"11111111-2222-4333-8444-555555555555"}'
+echo '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.01,"num_turns":1,"session_id":"11111111-2222-4333-8444-555555555555"}'
+"#;
+
+fn with_claude(dir: &tempfile::TempDir, script: &str) {
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::write(base.join("claude"), script).unwrap();
+}
+
+fn run_once(env: &Env, a: &Automation) -> flow_core::db::Run {
+    let reqs = collect(env, &env.db().unwrap(), a, &CollectOpts { ignore_dedupe: true, ..Default::default() }).unwrap();
+    flow_runner::execute(env, &reqs[0], flow_runner::prepare(env, &reqs[0]).unwrap()).unwrap()
+}
+
+#[test]
+fn no_changes_policy() {
+    let (dir, env, a) = setup("keep", "");
+    with_claude(&dir, FAKE_CLAUDE_NOOP);
+    let run = run_once(&env, &a);
+    assert_eq!(run.status, RunStatus::Succeeded, "default: no changes still succeeds");
+    assert!(!run.changed);
+
+    let (dir, env, a) = setup("keep", "no_changes: skip\n");
+    with_claude(&dir, FAKE_CLAUDE_NOOP);
+    let run = run_once(&env, &a);
+    assert_eq!(run.status, RunStatus::Skipped);
+    assert!(run.reason.as_deref().unwrap().starts_with("no changes"));
+
+    let (dir, env, a) = setup("keep", "no_changes: fail\nretry: { max: 1, delay: 1m }\n");
+    with_claude(&dir, FAKE_CLAUDE_NOOP);
+    let run = run_once(&env, &a);
+    assert_eq!(run.status, RunStatus::Failed);
+    assert!(run.retry_at.is_some(), "a no-change failure is retried");
+
+    // The normal fake claude commits, so it passes the check.
+    let (_dir, env, a) = setup("keep", "no_changes: fail\n");
+    assert_eq!(run_once(&env, &a).status, RunStatus::Succeeded);
+}
+
+#[test]
+fn failed_run_schedules_a_retry_and_holds_on_failure_actions() {
+    let (dir, env, a) = setup("delete", "retry: { max: 2, delay: 1m }\non_failure:\n  - nope.comment: x\n");
+    with_claude(&dir, FAKE_CLAUDE_ERROR);
+    let run = run_once(&env, &a);
+    assert_eq!(run.status, RunStatus::Failed);
+    let at = run.retry_at.expect("retry scheduled");
+    let wait = (at - chrono::Local::now()).num_seconds();
+    assert!((50..=70).contains(&wait), "{wait}s");
+    // The bogus action would add "action errors" if it had run.
+    assert!(!run.reason.as_deref().unwrap_or("").contains("action errors"), "{:?}", run.reason);
+    let stored = env.db().unwrap().get_run(&run.id).unwrap().unwrap();
+    assert_eq!(stored.retry_at.map(|t| t.timestamp()), Some(at.timestamp()));
+
+    // The last attempt does not retry and runs on_failure.
+    let req = flow_runner::run::rerun_request(&env, &stored).unwrap();
+    let mut prev = stored.clone();
+    prev.attempt = 2;
+    let last = flow_runner::run::prepare_retry(&env, &req, &prev).unwrap();
+    assert_eq!((last.attempt, last.retry_of.as_deref()), (3, Some(prev.id.as_str())));
+    let last = flow_runner::execute(&env, &req, last).unwrap();
+    assert_eq!(last.status, RunStatus::Failed);
+    assert!(last.retry_at.is_none());
+    assert!(last.reason.as_deref().unwrap().contains("action errors"), "{:?}", last.reason);
+}
+
+#[test]
+fn writes_a_readable_transcript() {
+    let (dir, env, a) = setup("keep", "");
+    with_claude(&dir, FAKE_CLAUDE_NOOP);
+    let run = run_once(&env, &a);
+    let md = std::fs::read_to_string(env.paths.transcript_file(&run.id)).unwrap();
+    assert!(md.contains("Do demo work.") && md.contains("Nothing to do here.") && md.contains("## Result: success"), "{md}");
+}

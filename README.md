@@ -113,6 +113,7 @@ claude:
   model: sonnet
   max_budget_usd: 5
   timeout: 45m
+  stall_timeout: 15m                 # stop a session with no output for this long (default 15m, `off` disables)
   allowed_tools: ["Read", "Glob", "Grep", "Edit", "Write", "Bash(pnpm test:*)", "Bash(git commit:*)"]
   denied_tools: []
   allowed_domains: ["registry.npmjs.org"]
@@ -120,6 +121,10 @@ claude:
 isolation: standard                  # standard | strict
 autocommit: true                     # commit what Claude left uncommitted
 push: true                           # push the branch to the project's remote if it has commits
+no_changes: succeed                  # succeed | skip | fail — when Claude made no commits in this run
+retry:                               # run failed runs again (not budget stops or pull request errors)
+  max: 2                             # extra attempts after the first
+  delay: 1m                          # doubles per attempt (±10% jitter, capped at 6h)
 on_success:
   - github.open_pr: { draft: true }
   - github.comment: "Draft fix on `{{ run.branch }}`"
@@ -133,7 +138,11 @@ enabled: false
 {{ item.body }}
 ```
 
-Templates can use `item.*` (the connector's fields plus `id` and `rev`), `project.name/base/repo`, `run.id/branch/worktree/status/changed/pushed/result/cost_usd`, `automation.name` and `now`.
+A run that will be retried keeps its `on_failure` actions and its notification for the last attempt. Pending retries are stored in the run history, so they survive a restart; they wait while scheduling is paused, are cancelled when the automation is disabled, and can be cancelled from the run page. Rerunning a run by hand replaces its pending retry.
+
+Every run saves the whole Claude conversation: `~/.flow/logs/<run>.jsonl` is the raw stream-json, and `~/.flow/logs/<run>.md` is a readable transcript with the prompt, messages, thinking, every tool call and its full result. Open it with **Open transcript** on the run page or print it with `flow logs <run> --transcript`.
+
+Templates can use `item.*` (the connector's fields plus `id` and `rev`), `project.name/base/repo`, `run.id/branch/worktree/status/changed/pushed/result/cost_usd/attempt/retry_of`, `automation.name` and `now`.
 
 ## Connectors
 
@@ -216,7 +225,7 @@ A per-run proxy enforces the domain allowlist, and `HTTPS_PROXY` points Claude a
 ```
 flow up | init | install | uninstall | status | pause | resume | doctor | selftest [--strict]
 flow automations list | show | create | edit | enable | disable | run [--dry-run|--daemon|--all|--item|--project] | runs | remove
-flow runs [--failed] [--automation] [--json]     flow logs <run> [-f] [--raw]
+flow runs [--failed] [--automation] [--json]     flow logs <run> [-f] [--raw] [--transcript]
 flow rerun <run> [--here]                        flow open <run> [--orca]
 flow connector list | prompt | add | fork | remove | test | act
 ```

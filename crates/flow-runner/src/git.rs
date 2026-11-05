@@ -81,6 +81,14 @@ pub fn commits_ahead(worktree: &Path, base: &str) -> Result<u32> {
     Ok(n.parse().unwrap_or(0))
 }
 
+/// A fingerprint of uncommitted work (file list plus tracked diff), to
+/// tell whether something changed between two points in a run.
+pub fn uncommitted_state(worktree: &Path) -> Result<String> {
+    let status = git(worktree, &["status", "--porcelain", "--untracked-files=all"])?;
+    let diff = git(worktree, &["diff", "HEAD", "--binary"]).unwrap_or_default();
+    Ok(format!("{status}\n{diff}"))
+}
+
 pub fn is_dirty(worktree: &Path) -> Result<bool> {
     Ok(!git(worktree, &["status", "--porcelain"])?.is_empty())
 }

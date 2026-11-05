@@ -31,6 +31,9 @@ pub struct LogsArgs {
     /// Print the raw stream-json.
     #[arg(long)]
     raw: bool,
+    /// Print the whole conversation as Markdown (also saved next to the logs).
+    #[arg(long, conflicts_with_all = ["raw", "follow"])]
+    transcript: bool,
 }
 
 pub fn print_runs(runs: &[Run]) {
@@ -63,8 +66,18 @@ pub fn print_runs(runs: &[Run]) {
                 (_, Some(reason), _) => format!("  {}", truncate(reason, 80)),
                 (RunStatus::Succeeded, None, true) => "  changed".into(),
                 _ => String::new(),
-            }
+            },
         );
+        if r.attempt > 1 || r.retry_at.is_some() {
+            let mut parts = vec![];
+            if let Some(p) = &r.retry_of {
+                parts.push(format!("attempt {} (retry of {p})", r.attempt));
+            }
+            if let Some(at) = r.retry_at {
+                parts.push(format!("retry at {}", at.format("%H:%M:%S")));
+            }
+            println!("    ↻ {}", parts.join(" · "));
+        }
     }
 }
 
@@ -151,6 +164,21 @@ pub fn follow_run<T>(env: &Env, id: &str, handle: Option<&std::thread::JoinHandl
 pub fn logs(config_dir: &Path, a: LogsArgs) -> Result<()> {
     let env = Env::load(config_dir.to_path_buf())?;
     let run = find_run(&env, &a.run)?;
+    if a.transcript {
+        let path = env.paths.transcript_file(&run.id);
+        let claude_log = env.paths.log_file(&run.id);
+        // Older runs have no saved transcript; render one from the log.
+        let md = match std::fs::read_to_string(&path) {
+            Ok(md) => md,
+            Err(_) => {
+                let log = std::fs::read_to_string(&claude_log).with_context(|| format!("run {} has no Claude log", run.id))?;
+                let prompt = std::fs::read_to_string(env.paths.run_dir(&run.id).join("prompt.md")).unwrap_or_default();
+                flow_runner::transcript::render(&format!("Run {} · {} · {}", run.id, run.automation, run.project), &prompt, &log)
+            }
+        };
+        print!("{md}");
+        return Ok(());
+    }
     if a.follow {
         return follow_run::<()>(&env, &run.id, None);
     }
@@ -194,6 +222,7 @@ pub fn rerun(config_dir: &Path, id: &str, here: bool) -> Result<()> {
         eprintln!("flow is not running; running here");
     }
     let req = flow_runner::run::rerun_request(&env, &prev)?;
+    env.db()?.cancel_retry(&prev.id, "retry replaced by a manual rerun")?;
     let run = flow_runner::prepare(&env, &req)?;
     println!("── run {} (rerun of {})", run.id, prev.id);
     let env2 = env.clone();

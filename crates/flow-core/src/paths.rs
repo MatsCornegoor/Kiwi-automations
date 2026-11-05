@@ -71,6 +71,10 @@ impl Paths {
     pub fn log_file(&self, run_id: &str) -> PathBuf {
         self.logs_dir().join(format!("{run_id}.jsonl"))
     }
+    /// Readable Markdown transcript of the Claude session.
+    pub fn transcript_file(&self, run_id: &str) -> PathBuf {
+        self.logs_dir().join(format!("{run_id}.md"))
+    }
     pub fn stderr_file(&self, run_id: &str) -> PathBuf {
         self.logs_dir().join(format!("{run_id}.stderr"))
     }

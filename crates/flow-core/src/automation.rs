@@ -60,6 +60,12 @@ pub struct Meta {
     /// Open a pull request with the `flow-pr` skill when the run made commits.
     #[serde(default)]
     pub pull_request: Option<PullRequest>,
+    /// What a run that made no commits counts as.
+    #[serde(default)]
+    pub no_changes: NoChanges,
+    /// Retry failed runs automatically.
+    #[serde(default)]
+    pub retry: Option<Retry>,
     #[serde(default)]
     pub on_success: Vec<BTreeMap<String, Value>>,
     #[serde(default)]
@@ -107,6 +113,34 @@ impl Default for PullRequest {
         PullRequest { draft: true }
     }
 }
+
+/// What a run counts as when Claude made no commits and left no changes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum NoChanges {
+    /// Succeed anyway (automations that only comment, triage, ...).
+    #[default]
+    Succeed,
+    /// Mark the run skipped: no actions, no notification.
+    Skip,
+    /// Mark the run failed (and retry it when `retry` is set).
+    Fail,
+}
+
+/// Automatic retries for failed runs.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Retry {
+    /// Extra attempts after the first run.
+    pub max: u32,
+    /// Wait before the first retry; doubles for every further attempt.
+    #[serde(default)]
+    pub delay: Option<String>,
+}
+
+pub const DEFAULT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
+pub const MAX_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+pub const DEFAULT_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// The skill used for pull requests.
 pub const PR_SKILL: &str = "flow-pr";
@@ -174,6 +208,10 @@ pub struct ClaudeOpts {
     /// Maximum wall-clock time for one run (e.g. `30m`).
     #[serde(default)]
     pub timeout: Option<String>,
+    /// Stop a session that produced no output for this long (default 15m,
+    /// `off` disables it).
+    #[serde(default)]
+    pub stall_timeout: Option<String>,
 }
 
 pub const DEFAULT_ALLOWED_TOOLS: &[&str] = &[
@@ -214,6 +252,10 @@ impl ActionSpec {
         }
         Ok(out)
     }
+}
+
+fn is_off(s: &str) -> bool {
+    matches!(s.trim(), "off" | "0" | "none" | "never")
 }
 
 /// Split `---\nyaml\n---\nbody`.
@@ -273,6 +315,12 @@ impl Automation {
         if let Some(t) = &self.meta.claude.timeout {
             humantime::parse_duration(t).context("claude.timeout")?;
         }
+        if let Some(t) = self.meta.claude.stall_timeout.as_deref().filter(|t| !is_off(t)) {
+            humantime::parse_duration(t).context("claude.stall_timeout")?;
+        }
+        if let Some(d) = self.meta.retry.as_ref().and_then(|r| r.delay.as_deref()) {
+            humantime::parse_duration(d).context("retry.delay")?;
+        }
         if self.meta.projects.is_none() && self.meta.route.is_none() {
             bail!("set `projects` (list or \"*\") or `route`");
         }
@@ -313,6 +361,36 @@ impl Automation {
             .as_deref()
             .and_then(|t| humantime::parse_duration(t).ok())
             .unwrap_or(std::time::Duration::from_secs(60 * 60))
+    }
+
+    /// `None` when stall detection is off.
+    pub fn stall_timeout(&self) -> Option<std::time::Duration> {
+        match self.meta.claude.stall_timeout.as_deref() {
+            Some(t) if is_off(t) => None,
+            Some(t) => humantime::parse_duration(t).ok().or(Some(DEFAULT_STALL_TIMEOUT)),
+            None => Some(DEFAULT_STALL_TIMEOUT),
+        }
+    }
+
+    /// How long to wait before retrying a run that failed on `attempt`
+    /// (1-based), or `None` when no retry is left. The delay doubles per
+    /// attempt and gets ±10% jitter derived from `seed` (the run id), so
+    /// the same run always gets the same delay.
+    pub fn retry_delay(&self, attempt: u32, seed: &str) -> Option<std::time::Duration> {
+        let r = self.meta.retry.as_ref()?;
+        if attempt == 0 || attempt > r.max {
+            return None;
+        }
+        let base = r.delay.as_deref().and_then(|d| humantime::parse_duration(d).ok()).unwrap_or(DEFAULT_RETRY_DELAY);
+        let grown = base.saturating_mul(1u32 << (attempt - 1).min(20)).min(MAX_RETRY_DELAY);
+        // FNV-1a → a factor in [0.9, 1.1].
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in seed.bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        let factor = 0.9 + (h % 2001) as f64 / 10_000.0;
+        Some(grown.mul_f64(factor))
     }
 
     pub fn on_success(&self) -> Result<Vec<ActionSpec>> {
@@ -545,6 +623,8 @@ impl Default for Meta {
             push: false,
             autocommit: true,
             pull_request: None,
+            no_changes: NoChanges::Succeed,
+            retry: None,
             on_success: vec![],
             on_failure: vec![],
             cleanup: Cleanup::KeepIfChanged,
@@ -618,6 +698,7 @@ pub fn to_markdown(meta: &Meta, prompt: &str) -> String {
         cm.insert(s("max_budget_usd"), serde_yaml::to_value(b).unwrap_or(Y::Null));
     }
     opt(&mut cm, "timeout", &c.timeout);
+    opt(&mut cm, "stall_timeout", &c.stall_timeout);
     if let Some(tools) = &c.allowed_tools {
         cm.insert(s("allowed_tools"), Y::Sequence(tools.iter().map(|t| s(t)).collect()));
     }
@@ -644,6 +725,15 @@ pub fn to_markdown(meta: &Meta, prompt: &str) -> String {
         let mut pm = Mapping::new();
         pm.insert(s("draft"), Y::Bool(pr.draft));
         m.insert(s("pull_request"), Y::Mapping(pm));
+    }
+    if meta.no_changes != NoChanges::Succeed {
+        m.insert(s("no_changes"), kebab(&meta.no_changes));
+    }
+    if let Some(r) = meta.retry.as_ref().filter(|r| r.max > 0) {
+        let mut rm = Mapping::new();
+        rm.insert(s("max"), Y::Number(r.max.into()));
+        opt(&mut rm, "delay", &r.delay);
+        m.insert(s("retry"), Y::Mapping(rm));
     }
     for (key, list) in [("on_success", &meta.on_success), ("on_failure", &meta.on_failure)] {
         if !list.is_empty() {
@@ -691,6 +781,40 @@ mod form_tests {
         assert_eq!(a.prompt.trim(), "Fix {{ item.title }}");
         // Defaults are omitted.
         assert!(!text.contains("cleanup") && !text.contains("session") && !text.contains("autocommit"));
+    }
+
+    #[test]
+    fn retry_and_no_changes_roundtrip() {
+        let mut meta = Meta::default();
+        meta.trigger.schedule = Some("daily 09:00".into());
+        meta.no_changes = NoChanges::Fail;
+        meta.retry = Some(Retry { max: 2, delay: Some("2m".into()) });
+        meta.claude.stall_timeout = Some("off".into());
+        let text = to_markdown(&meta, "Hi");
+        assert!(text.contains("no_changes: fail") && text.contains("max: 2") && text.contains("delay: 2m"), "{text}");
+        let a = Automation::parse(Path::new("x.md"), &text).unwrap();
+        assert_eq!(a.meta.no_changes, NoChanges::Fail);
+        assert_eq!(a.meta.retry, meta.retry);
+        assert_eq!(a.stall_timeout(), None);
+
+        // Retries are dropped from the file when max is 0.
+        meta.retry = Some(Retry { max: 0, delay: None });
+        assert!(!to_markdown(&meta, "Hi").contains("retry"));
+    }
+
+    #[test]
+    fn retry_delay_doubles_with_stable_jitter() {
+        let mut meta = Meta::default();
+        meta.retry = Some(Retry { max: 3, delay: Some("1m".into()) });
+        let a = Automation { name: "a".into(), path: "a.md".into(), meta, prompt: "x".into() };
+        let d1 = a.retry_delay(1, "run-1").unwrap().as_secs_f64();
+        let d2 = a.retry_delay(2, "run-1").unwrap().as_secs_f64();
+        assert!((54.0..=66.0).contains(&d1), "{d1}");
+        assert!((d2 / d1 - 2.0).abs() < 1e-9);
+        assert_eq!(a.retry_delay(1, "run-1"), a.retry_delay(1, "run-1"));
+        assert!(a.retry_delay(4, "run-1").is_none(), "no attempts left");
+        assert!(a.retry_delay(0, "run-1").is_none());
+        assert_eq!(a.stall_timeout(), Some(DEFAULT_STALL_TIMEOUT));
     }
 
     #[test]

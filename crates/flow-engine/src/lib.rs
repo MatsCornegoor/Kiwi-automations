@@ -129,44 +129,83 @@ impl Core {
             let req2 = req.clone();
             let run = tokio::task::spawn_blocking(move || flow_runner::prepare(&env2, &req2)).await??;
             ids.push(run.id.clone());
-            {
-                let mut st = self.state.lock().await;
-                st.active.insert(
-                    run.id.clone(),
-                    ActiveRun {
-                        id: run.id.clone(),
-                        automation: req.automation.name.clone(),
-                        project: req.project.clone(),
-                        state: "queued".into(),
-                        since: Local::now(),
-                    },
-                );
-            }
-            let me = self.clone();
-            let env = env.clone();
-            tokio::spawn(async move {
-                let permit = me.global.clone().acquire_owned().await;
-                let lock = me.project_lock(&req.project).await;
-                let _guard = lock.lock().await;
-                {
-                    let mut st = me.state.lock().await;
-                    if let Some(a) = st.active.get_mut(&run.id) {
-                        a.state = "running".into();
-                        a.since = Local::now();
-                    }
-                }
-                let id = run.id.clone();
-                let res = tokio::task::spawn_blocking(move || flow_runner::execute(&env, &req, run)).await;
-                match res {
-                    Ok(Ok(r)) => tracing::info!(run = %r.id, status = r.status.as_str(), "run finished"),
-                    Ok(Err(e)) => tracing::error!(run = %id, "run failed to record: {e:#}"),
-                    Err(e) => tracing::error!(run = %id, "run panicked: {e}"),
-                }
-                me.state.lock().await.active.remove(&id);
-                drop(permit);
-            });
+            self.spawn_run(env.clone(), req, run).await;
         }
         Ok(ids)
+    }
+
+    /// Start the retries that are due (see `Run::retry_at`). Retries live in
+    /// the database, so they survive restarts.
+    async fn start_due_retries(&self, env: &Env) -> Result<()> {
+        let env2 = env.clone();
+        let started = tokio::task::spawn_blocking(move || -> Result<Vec<(RunRequest, Run)>> {
+            let db = env2.db()?;
+            let mut out = vec![];
+            for prev in db.due_retries(Local::now())? {
+                let req = match flow_runner::run::rerun_request(&env2, &prev) {
+                    Ok(mut r) if r.automation.meta.enabled => {
+                        r.trigger = "retry".into();
+                        r
+                    }
+                    Ok(_) => {
+                        db.cancel_retry(&prev.id, "retry cancelled: automation is disabled")?;
+                        continue;
+                    }
+                    Err(e) => {
+                        db.cancel_retry(&prev.id, &format!("retry cancelled: {e:#}"))?;
+                        continue;
+                    }
+                };
+                tracing::info!(run = %prev.id, attempt = prev.attempt + 1, "retrying");
+                let run = flow_runner::run::prepare_retry(&env2, &req, &prev)?;
+                out.push((req, run));
+            }
+            Ok(out)
+        })
+        .await??;
+        for (req, run) in started {
+            self.spawn_run(env.clone(), req, run).await;
+        }
+        Ok(())
+    }
+
+    /// Track a prepared run and execute it once a slot and the project are free.
+    async fn spawn_run(&self, env: Env, req: RunRequest, run: Run) {
+        {
+            let mut st = self.state.lock().await;
+            st.active.insert(
+                run.id.clone(),
+                ActiveRun {
+                    id: run.id.clone(),
+                    automation: req.automation.name.clone(),
+                    project: req.project.clone(),
+                    state: "queued".into(),
+                    since: Local::now(),
+                },
+            );
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            let permit = me.global.clone().acquire_owned().await;
+            let lock = me.project_lock(&req.project).await;
+            let _guard = lock.lock().await;
+            {
+                let mut st = me.state.lock().await;
+                if let Some(a) = st.active.get_mut(&run.id) {
+                    a.state = "running".into();
+                    a.since = Local::now();
+                }
+            }
+            let id = run.id.clone();
+            let res = tokio::task::spawn_blocking(move || flow_runner::execute(&env, &req, run)).await;
+            match res {
+                Ok(Ok(r)) => tracing::info!(run = %r.id, status = r.status.as_str(), "run finished"),
+                Ok(Err(e)) => tracing::error!(run = %id, "run failed to record: {e:#}"),
+                Err(e) => tracing::error!(run = %id, "run panicked: {e}"),
+            }
+            me.state.lock().await.active.remove(&id);
+            drop(permit);
+        });
     }
 
     /// Collect requests for an automation (connector fetch + dedupe) and dispatch.
@@ -197,6 +236,11 @@ impl Core {
     /// One scheduler pass.
     async fn tick(&self) -> Result<()> {
         let env = self.env()?;
+        if !self.paused.load(Ordering::Relaxed) {
+            if let Err(e) = self.start_due_retries(&env).await {
+                tracing::error!("starting retries failed: {e:#}");
+            }
+        }
         let (automations, errors) = automation::load_all(&env.paths.automations_dir());
         let now = Local::now();
         let db = env.db()?;
@@ -305,6 +349,7 @@ impl Core {
         let prev = db.get_run(run)?.with_context(|| format!("no run `{run}`"))?;
         anyhow::ensure!(prev.project != "-", "run {} was a missed schedule; run the automation instead", prev.id);
         let req = flow_runner::run::rerun_request(&env, &prev)?;
+        db.cancel_retry(&prev.id, "retry replaced by a manual rerun")?;
         self.dispatch(env, vec![req]).await
     }
 
@@ -502,4 +547,91 @@ pub fn request(socket: &Path, req: &Request) -> Result<Value> {
         anyhow::bail!("{}", v["error"].as_str().unwrap_or("flow error"));
     }
     Ok(v)
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git").arg("-C").arg(dir).args(args).status().unwrap().success();
+        assert!(ok, "git {args:?}");
+    }
+
+    /// A config with one project and an automation whose fake Claude
+    /// always fails, retried once.
+    fn setup(enabled: bool) -> (tempfile::TempDir, Core, Env) {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let up = base.join("up");
+        std::fs::create_dir_all(&up).unwrap();
+        git(&up, &["init", "-q", "-b", "main"]);
+        std::fs::write(up.join("a"), "a").unwrap();
+        git(&up, &["add", "."]);
+        git(&up, &["-c", "user.name=T", "-c", "user.email=t@e", "commit", "-q", "-m", "init"]);
+        let bin = base.join("claude");
+        std::fs::write(&bin, "#!/bin/sh\necho '{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true}'\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cfg = base.join("config");
+        std::fs::create_dir_all(cfg.join("automations")).unwrap();
+        std::fs::write(
+            cfg.join("flow.toml"),
+            format!("root = \"{}\"\nnotify = false\nclaude_bin = \"{}\"\n[projects.demo]\npath = \"{}\"\n", base.join("root").display(), bin.display(), up.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            cfg.join("automations/demo.md"),
+            format!("---\nprojects: [demo]\ncleanup: delete\nretry: {{ max: 1, delay: 1s }}\nenabled: {enabled}\n---\nWork.\n"),
+        )
+        .unwrap();
+        let env = Env::load(cfg.clone()).unwrap();
+        let core = Core {
+            config_dir: cfg,
+            paused: Arc::new(AtomicBool::new(false)),
+            state: Default::default(),
+            global: Arc::new(Semaphore::new(2)),
+            projects: Default::default(),
+        };
+        (dir, core, env)
+    }
+
+    fn failed_run(env: &Env) -> Run {
+        let mut prev = Run::new(new_run_id(), "demo", "demo");
+        prev.status = RunStatus::Failed;
+        prev.retry_at = Some(Local::now() - chrono::Duration::seconds(1));
+        env.db().unwrap().insert_run(&prev).unwrap();
+        prev
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn due_retry_runs_once_and_the_last_attempt_stops() {
+        let (_dir, core, env) = setup(true);
+        let prev = failed_run(&env);
+        core.start_due_retries(&env).await.unwrap();
+        core.start_due_retries(&env).await.unwrap();
+        for _ in 0..200 {
+            if core.state.lock().await.active.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let db = env.db().unwrap();
+        let retry = db.retried_by(&prev.id).unwrap().expect("retry started");
+        assert_eq!(retry.attempt, 2);
+        assert_eq!(retry.status, RunStatus::Failed);
+        assert!(retry.retry_at.is_none(), "max: 1 means no third attempt");
+        let all = db.list_runs(&Default::default()).unwrap();
+        assert_eq!(all.len(), 2, "started exactly one retry");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn disabled_automation_cancels_the_retry() {
+        let (_dir, core, env) = setup(false);
+        let prev = failed_run(&env);
+        core.start_due_retries(&env).await.unwrap();
+        let got = env.db().unwrap().get_run(&prev.id).unwrap().unwrap();
+        assert!(got.retry_at.is_none());
+        assert!(got.reason.unwrap().contains("disabled"));
+    }
 }

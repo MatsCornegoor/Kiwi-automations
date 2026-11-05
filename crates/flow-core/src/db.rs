@@ -63,9 +63,22 @@ pub struct Run {
     pub result: Option<String>,
     #[serde(default)]
     pub pr_url: Option<String>,
+    /// 1 for the first run, 2 for its first retry, ...
+    #[serde(default = "one")]
+    pub attempt: u32,
+    /// The failed run this one retries.
+    #[serde(default)]
+    pub retry_of: Option<String>,
+    /// For a failed run: when the engine starts its retry.
+    #[serde(default)]
+    pub retry_at: Option<DateTime<Local>>,
     pub created_at: DateTime<Local>,
     pub started_at: Option<DateTime<Local>>,
     pub finished_at: Option<DateTime<Local>>,
+}
+
+fn one() -> u32 {
+    1
 }
 
 /// Outcome of offering an item to the dedupe table.
@@ -118,8 +131,15 @@ CREATE TABLE IF NOT EXISTS automation_state (
 fn migrate(conn: &Connection) -> Result<()> {
     let mut stmt = conn.prepare("PRAGMA table_info(runs)")?;
     let cols: Vec<String> = stmt.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<_>>()?;
-    if !cols.iter().any(|c| c == "pr_url") {
-        conn.execute("ALTER TABLE runs ADD COLUMN pr_url TEXT", [])?;
+    for (col, ddl) in [
+        ("pr_url", "ALTER TABLE runs ADD COLUMN pr_url TEXT"),
+        ("attempt", "ALTER TABLE runs ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1"),
+        ("retry_of", "ALTER TABLE runs ADD COLUMN retry_of TEXT"),
+        ("retry_at", "ALTER TABLE runs ADD COLUMN retry_at TEXT"),
+    ] {
+        if !cols.iter().any(|c| c == col) {
+            conn.execute(ddl, [])?;
+        }
     }
     Ok(())
 }
@@ -150,6 +170,9 @@ fn row_to_run(r: &Row) -> rusqlite::Result<Run> {
         pushed: r.get::<_, i64>("pushed")? != 0,
         result: r.get("result")?,
         pr_url: r.get("pr_url")?,
+        attempt: r.get::<_, i64>("attempt")?.max(1) as u32,
+        retry_of: r.get("retry_of")?,
+        retry_at: parse_ts(r.get("retry_at")?),
         created_at: parse_ts(r.get("created_at")?).unwrap_or_else(Local::now),
         started_at: parse_ts(r.get("started_at")?),
         finished_at: parse_ts(r.get("finished_at")?),
@@ -269,8 +292,9 @@ impl Db {
     pub fn insert_run(&self, run: &Run) -> Result<()> {
         self.conn.execute(
             "INSERT INTO runs (id, automation, project, item_id, item_json, status, reason, branch, worktree,
-               session_id, cost_usd, turns, changed, pushed, result, created_at, started_at, finished_at, pr_url)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+               session_id, cost_usd, turns, changed, pushed, result, created_at, started_at, finished_at, pr_url,
+               attempt, retry_of, retry_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
             params![
                 run.id,
                 run.automation,
@@ -291,6 +315,9 @@ impl Db {
                 run.started_at.map(ts),
                 run.finished_at.map(ts),
                 run.pr_url,
+                run.attempt,
+                run.retry_of,
+                run.retry_at.map(ts),
             ],
         )?;
         Ok(())
@@ -300,7 +327,8 @@ impl Db {
     pub fn update_run(&self, run: &Run) -> Result<()> {
         self.conn.execute(
             "UPDATE runs SET status = ?2, reason = ?3, branch = ?4, worktree = ?5, session_id = ?6, cost_usd = ?7,
-               turns = ?8, changed = ?9, pushed = ?10, result = ?11, started_at = ?12, finished_at = ?13, pr_url = ?14
+               turns = ?8, changed = ?9, pushed = ?10, result = ?11, started_at = ?12, finished_at = ?13, pr_url = ?14,
+               retry_at = ?15
              WHERE id = ?1",
             params![
                 run.id,
@@ -317,7 +345,42 @@ impl Db {
                 run.started_at.map(ts),
                 run.finished_at.map(ts),
                 run.pr_url,
+                run.retry_at.map(ts),
             ],
+        )?;
+        Ok(())
+    }
+
+    // ---- retries ----------------------------------------------------------
+
+    /// Failed runs whose retry is due and hasn't been started yet.
+    pub fn due_retries(&self, now: DateTime<Local>) -> Result<Vec<Run>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM runs r WHERE r.status = 'failed' AND r.retry_at IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM runs c WHERE c.retry_of = r.id)",
+        )?;
+        // Compare as times, not strings: offsets differ across DST changes.
+        let mut rows: Vec<Run> = stmt
+            .query_map([], row_to_run)?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|r| r.retry_at.is_some_and(|t| t <= now))
+            .collect();
+        rows.sort_by_key(|r| r.retry_at);
+        Ok(rows)
+    }
+
+    /// The run that retried `id`, if one was started.
+    pub fn retried_by(&self, id: &str) -> Result<Option<Run>> {
+        Ok(self.conn.query_row("SELECT * FROM runs WHERE retry_of = ?1 LIMIT 1", [id], row_to_run).optional()?)
+    }
+
+    /// Drop a pending retry, noting why on the run.
+    pub fn cancel_retry(&self, id: &str, why: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE runs SET retry_at = NULL, reason = COALESCE(reason || '; ', '') || ?2
+             WHERE id = ?1 AND retry_at IS NOT NULL",
+            params![id, why],
         )?;
         Ok(())
     }
@@ -408,6 +471,9 @@ impl Run {
             pushed: false,
             result: None,
             pr_url: None,
+            attempt: 1,
+            retry_of: None,
+            retry_at: None,
             created_at: Local::now(),
             started_at: None,
             finished_at: None,
@@ -463,6 +529,38 @@ mod tests {
         let list = db.list_runs(&RunFilter { status: Some(RunStatus::Succeeded), ..Default::default() }).unwrap();
         assert_eq!(list.len(), 1);
         assert!(db.list_runs(&RunFilter { automation: Some("nope".into()), ..Default::default() }).unwrap().is_empty());
+    }
+
+    #[test]
+    fn retries() {
+        let db = Db::open_in_memory().unwrap();
+        let now = Local::now();
+        let mut failed = Run::new("r1".into(), "a", "p");
+        failed.status = RunStatus::Failed;
+        failed.reason = Some("boom".into());
+        failed.retry_at = Some(now - chrono::Duration::seconds(5));
+        db.insert_run(&failed).unwrap();
+        let mut later = Run::new("r2".into(), "a", "p");
+        later.status = RunStatus::Failed;
+        later.retry_at = Some(now + chrono::Duration::minutes(5));
+        db.insert_run(&later).unwrap();
+
+        let due = db.due_retries(now).unwrap();
+        assert_eq!(due.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["r1"]);
+
+        let mut retry = Run::new("r3".into(), "a", "p");
+        retry.attempt = 2;
+        retry.retry_of = Some("r1".into());
+        db.insert_run(&retry).unwrap();
+        assert!(db.due_retries(now).unwrap().is_empty(), "already retried");
+        let got = db.retried_by("r1").unwrap().unwrap();
+        assert_eq!((got.id.as_str(), got.attempt), ("r3", 2));
+
+        db.cancel_retry("r2", "retry cancelled").unwrap();
+        let r2 = db.get_run("r2").unwrap().unwrap();
+        assert!(r2.retry_at.is_none());
+        assert_eq!(r2.reason.as_deref(), Some("retry cancelled"));
+        assert!(db.due_retries(now + chrono::Duration::hours(1)).unwrap().is_empty());
     }
 
     #[test]
