@@ -51,7 +51,14 @@ impl KiwiApp {
                         toggle = Some((a.path.clone(), on));
                     }
                     ui.add_space(6.0);
+                    // The text column ends where the buttons start (measured
+                    // last frame), so a long description wraps instead of
+                    // running under them.
+                    let actions_id = egui::Id::unique(("automation-actions", &a.name));
+                    let actions_w: f32 = ui.ctx().data(|d| d.get_temp(actions_id)).unwrap_or(300.0);
+                    let text_w = (ui.available_width() - actions_w - 16.0).max(160.0);
                     ui.vertical(|ui| {
+                        ui.set_max_width(text_w);
                         let title = ui.add(egui::Label::new(RichText::new(&a.name).family(widgets::medium()).size(15.0)).sense(egui::Sense::click()));
                         if title.clicked() {
                             open = Some(a.name.clone());
@@ -79,7 +86,7 @@ impl KiwiApp {
                             ui.colored_label(ERR, RichText::new(format!("× {err}")).small());
                         }
                     });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let actions = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Run now").clicked() {
                             run = Some(a.name.clone());
                         }
@@ -94,6 +101,9 @@ impl KiwiApp {
                             ui.weak("never ran");
                         }
                     });
+                    // Width the buttons actually took, measured from the right edge.
+                    let used = actions.response.rect.width();
+                    ui.ctx().data_mut(|d| d.insert_temp(actions_id, used));
                 });
             });
             ui.add_space(6.0);
