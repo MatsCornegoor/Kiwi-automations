@@ -11,8 +11,6 @@ use std::process::Command;
 pub enum Cmd {
     /// Installed connectors and what they provide.
     List,
-    /// Print a Claude Code prompt for building your own connector.
-    Prompt,
     /// Install a connector from a local folder or `git+<url>`.
     Add {
         source: String,
@@ -49,10 +47,6 @@ pub enum Cmd {
 }
 
 pub fn run(config_dir: &Path, cmd: Cmd) -> Result<()> {
-    if let Cmd::Prompt = cmd {
-        print!("{}", builtin::CONNECTOR_PROMPT);
-        return Ok(());
-    }
     let env = Env::load(config_dir.to_path_buf())?;
     let dir = env.paths.connectors_dir();
     match cmd {
@@ -90,62 +84,15 @@ pub fn run(config_dir: &Path, cmd: Cmd) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Prompt => unreachable!(),
         Cmd::Add { source, no_build } => {
-            let tmp = dir.join(".incoming");
-            let _ = std::fs::remove_dir_all(&tmp);
-            if let Some(url) = source.strip_prefix("git+") {
-                let ok = Command::new("git").args(["clone", "--depth", "1", url]).arg(&tmp).status()?;
-                if !ok.success() {
-                    bail!("git clone failed");
-                }
-                let _ = std::fs::remove_dir_all(tmp.join(".git"));
-            } else {
-                let src = kiwi_core::paths::expand(&source);
-                if !src.join("connector.toml").exists() {
-                    bail!("{} has no connector.toml", src.display());
-                }
-                copy_dir(&src, &tmp)?;
-            }
-            let p = Connector::load(&tmp).inspect_err(|_| {
-                let _ = std::fs::remove_dir_all(&tmp);
-            })?;
-            let dest = dir.join(p.id());
-            if dest.exists() {
-                let _ = std::fs::remove_dir_all(&tmp);
-                bail!("connector `{}` is already installed (remove it first)", p.id());
-            }
-            std::fs::rename(&tmp, &dest)?;
-            if !no_build {
-                build(&dest)?;
-            }
-            println!("installed {} → {}", p.id(), dest.display());
+            let c = add(&dir, &source, !no_build)?;
+            println!("installed {} → {}", c.id(), c.dir.display());
             Ok(())
         }
         Cmd::Fork { id, new_id, no_build } => {
-            if !is_valid_name(&new_id) {
-                bail!("new id may only contain letters, digits, `-` and `_`");
-            }
-            let dest = dir.join(&new_id);
-            if dest.exists() {
-                bail!("{} already exists", dest.display());
-            }
-            if let Some(b) = builtin::get(&id) {
-                let bin = builtin::write_fork(b, &dest, &new_id)?;
-                println!("forked built-in {id} → {} (binary {bin})", dest.display());
-            } else {
-                let reg = Registry::load(&dir);
-                let p = reg.require(&id)?;
-                copy_dir(&p.dir, &dest)?;
-                let manifest = std::fs::read_to_string(dest.join("connector.toml"))?;
-                std::fs::write(dest.join("connector.toml"), builtin::rename_manifest(&manifest, &new_id, &p.manifest.command))?;
-                println!("forked {id} → {}", dest.display());
-            }
-            if !no_build {
-                build(&dest)?;
-            }
-            Connector::load(&dest)?;
-            println!("edit {}/src and rebuild with `cargo build --release` there", dest.display());
+            let c = fork(&dir, &id, &new_id, !no_build)?;
+            println!("forked {id} → {}", c.dir.display());
+            println!("edit {}/src and rebuild with `cargo build --release` there", c.dir.display());
             println!("use it in automations as `{new_id}.<source>` / `{new_id}.<action>`");
             Ok(())
         }
@@ -180,19 +127,78 @@ pub fn run(config_dir: &Path, cmd: Cmd) -> Result<()> {
     }
 }
 
-fn build(dir: &Path) -> Result<()> {
-    if !dir.join("Cargo.toml").exists() {
-        return Ok(());
+/// Install a connector from a local folder or `git+<url>` into `dir`.
+pub fn add(dir: &Path, source: &str, build_it: bool) -> Result<Connector> {
+    let tmp = dir.join(".incoming");
+    let _ = std::fs::remove_dir_all(&tmp);
+    if let Some(url) = source.strip_prefix("git+") {
+        let out = Command::new("git").args(["clone", "--depth", "1", url]).arg(&tmp).output()?;
+        if !out.status.success() {
+            bail!("git clone failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        let _ = std::fs::remove_dir_all(tmp.join(".git"));
+    } else {
+        let src = kiwi_core::paths::expand(source);
+        if !src.join("connector.toml").exists() {
+            bail!("{} has no connector.toml", src.display());
+        }
+        copy_dir(&src, &tmp)?;
     }
-    println!("building {} …", dir.display());
-    let ok = Command::new("cargo").args(["build", "--release", "--quiet"]).current_dir(dir).status()?;
-    if !ok.success() {
-        bail!("cargo build failed in {}", dir.display());
+    let p = Connector::load(&tmp).inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(&tmp);
+    })?;
+    let dest = dir.join(p.id());
+    if dest.exists() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        bail!("connector `{}` is already installed (remove it first)", p.id());
     }
-    Ok(())
+    std::fs::rename(&tmp, &dest)?;
+    if build_it {
+        build(&dest)?;
+    }
+    Connector::load(&dest)
 }
 
-fn copy_dir(src: &Path, dest: &Path) -> Result<()> {
+/// Copy a connector (with source for built-ins) under a new id.
+pub fn fork(dir: &Path, id: &str, new_id: &str, build_it: bool) -> Result<Connector> {
+    if !is_valid_name(new_id) {
+        bail!("new id may only contain letters, digits, `-` and `_`");
+    }
+    let dest = dir.join(new_id);
+    if dest.exists() {
+        bail!("{} already exists", dest.display());
+    }
+    if let Some(b) = builtin::get(id) {
+        builtin::write_fork(b, &dest, new_id)?;
+    } else {
+        let reg = Registry::load(dir);
+        let p = reg.require(id)?;
+        copy_dir(&p.dir, &dest)?;
+        let manifest = std::fs::read_to_string(dest.join("connector.toml"))?;
+        std::fs::write(dest.join("connector.toml"), builtin::rename_manifest(&manifest, new_id, &p.manifest.command))?;
+    }
+    if build_it {
+        build(&dest)?;
+    }
+    Connector::load(&dest)
+}
+
+/// `cargo build --release` for Rust connectors. Output is captured (never
+/// printed, so the MCP server's stdout stays clean). Returns whether it built.
+pub fn build(dir: &Path) -> Result<bool> {
+    if !dir.join("Cargo.toml").exists() {
+        return Ok(false);
+    }
+    let out = Command::new("cargo").args(["build", "--release", "--quiet"]).current_dir(dir).output().context("running cargo")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let tail: Vec<&str> = err.lines().rev().take(60).collect();
+        bail!("cargo build failed in {}:\n{}", dir.display(), tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
+    }
+    Ok(true)
+}
+
+pub fn copy_dir(src: &Path, dest: &Path) -> Result<()> {
     std::fs::create_dir_all(dest)?;
     for e in std::fs::read_dir(src)? {
         let e = e?;

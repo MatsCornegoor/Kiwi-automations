@@ -27,13 +27,28 @@ Requirements: Claude Code (`claude`) logged in, `git`, and macOS 11 or later. On
 |---|---|
 | **Automations** | Turn automations on and off, run them now, and create or edit them in a form: when (manual, schedule, or connector items), where (projects), Claude settings (connectors, skill, model, budget, isolation, permissions), what happens after the run (pull request, cleanup, actions), and the prompt |
 | **Runs** | Filter the history and open a run to watch it live: Claude's messages, tool calls, sandbox denials and the result. Also the prompt and the Kiwi, setup, stderr and network logs. You can rerun a run, or open its worktree in your editor or in Orca |
-| **Connectors** | A settings form per connector (secrets go to the macOS Keychain), a status check, "Try it" to fetch sample items, adding a connector from a folder, and **Build a connector**, which fills in Kiwi's Claude base prompt for building connectors |
+| **Connectors** | A settings form per connector (secrets go to the macOS Keychain), a status check, "Try it" to fetch sample items, adding a connector from a folder, and **Build a connector**, which adds Kiwi's MCP server to Claude Code so Claude can build connectors for you |
 | **Projects** | Add a local folder or a git remote, with base branch, GitHub repo, setup script and extra network domains |
 | **Settings** | Theme (system, light or dark), pause scheduling, start at login, parallel runs, notifications, Claude login token and network allowlist. Changes apply immediately |
 
 The UI follows [shadcn/ui](https://ui.shadcn.com): a zinc palette in light and dark (following the system), the Geist font, outline buttons and badges, and segmented tabs. Geist is bundled under the SIL Open Font License (`crates/kiwi-app/assets/fonts/LICENSE.TXT`).
 
 Every form writes the same files you can edit by hand: `~/.config/kiwi/kiwi.toml` (comments are kept) and `~/.config/kiwi/automations/*.md`.
+
+## Claude Code (MCP)
+
+`kiwi mcp` is an MCP server, so Claude Code can control everything Kiwi does: automations (write, dry-run, enable, run), runs (status, logs, transcripts, reruns, retries), projects, settings, the engine (status, pause, doctor, start at login) and connectors. **New connectors are built this way.** Claude writes the connector, installs it, fills in its settings and tests it, all through the server's tools.
+
+Add it once, for all your projects:
+
+```sh
+kiwi mcp install     # runs `claude mcp add --scope user kiwi -- <path to kiwi> mcp`
+kiwi mcp command     # or print that command to run yourself
+```
+
+In the app, **Connectors → Build a connector → Add to Claude Code** does the same. Restart Claude Code, then ask, for example, "build a kiwi connector for Linear issues labelled claude" or "why did my last kiwi run fail?". The server also offers a `build-connector` prompt and the guides as resources (`kiwi://guide/connectors`, `kiwi://guide/automations`).
+
+Starting runs, reruns and pausing go through the running engine (the app or `kiwi up`). Everything else works on the files and the run history directly.
 
 ## Headless and CLI
 
@@ -157,7 +172,7 @@ mcp.json           optional; `{{ config.<key> }}` is filled from [connectors.<id
 
 Each `[[settings]]` entry (`key`, `label`, `kind = text|secret|url|number|bool`, `help`, `required`) becomes a field in the app's settings form for that connector.
 
-**To build your own connector,** use the ready-made Claude Code prompt in [docs/connector-prompt.md](docs/connector-prompt.md). You can also get it with `kiwi connector prompt` or **Connectors → Build a connector** in the app. Fill in the service, the items and the actions, paste it into Claude Code, then add the result with **Add from folder…**.
+**To build your own connector,** ask Claude Code through the [MCP server](#claude-code-mcp). It follows [docs/connector-guide.md](docs/connector-guide.md), which explains the protocol and manifest below. You can still add a connector you wrote yourself with **Add from folder…** or `kiwi connector add`.
 
 For each call, kiwi runs the command, writes one JSON request line to its stdin and reads one JSON response line from its stdout:
 
@@ -227,7 +242,8 @@ kiwi up | init | install | uninstall | status | pause | resume | doctor | selfte
 kiwi automations list | show | create | edit | enable | disable | run [--dry-run|--daemon|--all|--item|--project] | runs | remove
 kiwi runs [--failed] [--automation] [--json]     kiwi logs <run> [-f] [--raw] [--transcript]
 kiwi rerun <run> [--here]                        kiwi open <run> [--orca]
-kiwi connector list | prompt | add | fork | remove | test | act
+kiwi connector list | add | fork | remove | test | act
+kiwi mcp [serve | install | command]
 ```
 
 Run ids accept unique prefixes, like git.
@@ -240,10 +256,11 @@ crates/kiwi-core           config (+ comment-preserving edits), automations (+ s
 crates/kiwi-runner         mirrors, worktrees, isolation settings, Seatbelt profile, proxy, claude, actions
 crates/kiwi-engine         scheduler, run queue (global + per-project limits), control socket, start-at-login
 crates/kiwi-app            the egui desktop app (engine in-process, menu bar icon)
-crates/kiwi-cli            `kiwi`
+crates/kiwi-cli            `kiwi`, including the MCP server (`mcp.rs`, `mcp_tools.rs`)
 connectors/{github,todoist}
 scripts/                   dev.sh, bundle-macos.sh
-docs/connector-prompt.md   prompt for building connectors with Claude Code
+docs/connector-guide.md    how to build a connector (served by `kiwi mcp`)
+docs/automation-guide.md   the automation format (served by `kiwi mcp`)
 skills/kiwi-pr             the bundled kiwi-pr skill
 ```
 

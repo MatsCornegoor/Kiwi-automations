@@ -3,6 +3,8 @@
 mod automations;
 mod init;
 mod connectors;
+mod mcp;
+mod mcp_tools;
 mod pretty;
 mod runs;
 mod selftest;
@@ -72,6 +74,11 @@ enum Cmd {
     /// Manage connectors (data sources and actions).
     #[command(subcommand, alias = "p")]
     Connector(connectors::Cmd),
+    /// MCP server for Claude Code: control kiwi and build connectors from Claude.
+    Mcp {
+        #[command(subcommand)]
+        action: Option<McpCmd>,
+    },
     /// Run real Claude sessions that try to escape the isolation and check they fail.
     Selftest {
         /// Model for the probe sessions.
@@ -84,6 +91,16 @@ enum Cmd {
         #[arg(long)]
         keep: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum McpCmd {
+    /// Serve MCP over stdio (what Claude Code runs; the default).
+    Serve,
+    /// Add the server to Claude Code for all your projects (`claude mcp add --scope user`).
+    Install,
+    /// Print the `claude mcp add` command instead of running it.
+    Command,
 }
 
 fn main() {
@@ -103,6 +120,8 @@ fn main() {
             tracing_subscriber::EnvFilter::try_from_env("KIWI_LOG").unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default_level)),
         )
         .with_target(false)
+        // stderr, so `kiwi mcp` keeps stdout for the protocol.
+        .with_writer(std::io::stderr)
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .init();
     if let Err(e) = run(cli) {
@@ -131,6 +150,25 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Rerun { run, here } => runs::rerun(&config_dir, &run, here),
         Cmd::Open { run, orca } => runs::open(&config_dir, &run, orca),
         Cmd::Connector(c) => connectors::run(&config_dir, c),
+        Cmd::Mcp { action } => match action.unwrap_or(McpCmd::Serve) {
+            McpCmd::Serve => mcp::serve(&config_dir),
+            McpCmd::Install => mcp_install(&config_dir),
+            McpCmd::Command => {
+                println!("{}", kiwi_core::mcp_setup::shell_command(&std::env::current_exe()?, &config_dir));
+                Ok(())
+            }
+        },
         Cmd::Selftest { model, strict, keep } => selftest::run(&config_dir, &model, strict, keep),
     }
+}
+
+fn mcp_install(config_dir: &std::path::Path) -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let claude_bin = kiwi_core::KiwiConfig::load(config_dir).ok().and_then(|c| c.claude_bin);
+    let claude = kiwi_runner::claude::find_claude(claude_bin.as_deref())?;
+    kiwi_core::mcp_setup::register(&claude, &exe, config_dir)?;
+    println!("added the kiwi MCP server to Claude Code (user scope)");
+    println!("  {}", kiwi_core::mcp_setup::shell_command(&exe, config_dir));
+    println!("restart Claude Code, then ask it to build a connector or manage your automations");
+    Ok(())
 }

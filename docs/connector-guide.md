@@ -1,27 +1,31 @@
-You are building a **connector** for *kiwi*, a local tool that runs Claude Code sessions automatically. A connector is a small program that fetches work items from a service and can write results back to it.
+# Building a kiwi connector
 
-## What I want
+You are building a **connector** for *kiwi*, a local tool that runs Claude Code sessions automatically. A connector is a small program that fetches work items from a service and can write results back to it. You build, install and test it with kiwi's MCP tools. Everything happens in kiwi's connectors folder, so there is no separate install step.
 
-- **Service:** <SERVICE, e.g. Linear, Jira, Notion, a REST API, a local folder>
-- **Items to fetch:** <WHAT, e.g. "issues in team ENG with label `claude`">
-- **Actions after a run:** <ACTIONS, e.g. "comment on the issue", "move it to In Review">
-- **Language:** <shell | Python | Node | Rust — pick the simplest that works if unsure>
+## Workflow
 
-## How a connector works
+1. **Ask what's missing.** You need the service, the items to fetch (e.g. "Linear issues in team ENG with label `claude`"), and the actions after a run (e.g. "comment on the issue", "move it to In Review"). Pick the simplest language that works: shell with `curl` and `jq`, Python 3 or Node. Use Rust only when asked; Rust connectors need a `Cargo.toml` and are built with `cargo build --release`.
+2. **Create it** with `connector_create`, passing the id and every file (`connector.toml`, the executable, a `README.md`, and optionally skills and `mcp.json`). kiwi validates the manifest, makes the `command` executable, builds Rust connectors and pings the connector.
+3. **Configure it** with `connector_configure` for each setting. Ask the user for secrets; never invent them. On macOS, secrets go to the Keychain.
+4. **Test it** with `connector_test` (fetch) and `connector_act` (each action, against a harmless item when possible). Fix problems with `connector_update` and test again until both work.
+5. **Offer an automation.** Write one with `automation_write` (see `automation_guide`). Create it with `enabled: false`, show the user `automation_dry_run`, and only enable it when they say so.
 
-A connector is a folder:
+Use `connector_get` and `connector_read_file` to look at existing connectors. The built-in `github` and `todoist` connectors are good references, and `connector_fork` copies one under a new id.
+
+## Folder layout
 
 ```
 <id>/
-  connector.toml        manifest (required)
-  bin/<executable>      the program (any language; must be executable)
+  connector.toml           manifest (required)
+  bin/<executable>         the program (any language; made executable by kiwi)
+  README.md                sources and their query keys, actions and their args
   skills/<name>/SKILL.md   optional Claude skills for runs that use this connector
-  mcp.json              optional MCP servers Claude can use during runs
+  mcp.json                 optional MCP servers Claude can use during runs
 ```
 
-### The protocol
+## The protocol
 
-kiwi starts the executable once per call. It writes **one JSON line** to stdin. The program must print **one JSON line** to stdout and exit. Logs go to stderr, never stdout. Calls are killed after `timeout` seconds (default 60).
+kiwi starts the executable once per call, with the connector folder as the working directory. It writes **one JSON line** to stdin. The program must print **one JSON line** to stdout and exit. Logs go to stderr, never stdout. Calls are killed after `timeout` seconds (default 60).
 
 ```json
 → {"op":"ping"}
@@ -44,7 +48,11 @@ Rules for items:
 - Put everything a prompt might need in `fields`. Use `title`, `body` and `url` where they apply, because templates reference them as `{{ item.title }}`. Include whatever an action needs to find the item again, such as `task_id` or `repo` plus `number`.
 - Return at most `query.limit` items (default 50). Paginate if needed.
 
-### The manifest: `connector.toml`
+Requirements:
+- A missing token or an HTTP error must return `{"ok":false,"error":…}` with a helpful message. Never crash, and never print a stack trace on stdout.
+- `ping` must work without any config.
+
+## The manifest: `connector.toml`
 
 ```toml
 id = "<id>"                       # lowercase, letters/digits/-/_
@@ -62,7 +70,7 @@ mcp = false                       # true if mcp.json is included
 
 # Each setting becomes a field in the app's connector settings form and is
 # passed to every call as `config.<key>`. Secrets are stored in the macOS
-# keychain by the app; the program receives the resolved value.
+# keychain; the program receives the resolved value.
 [[settings]]
 key = "token"
 label = "API token"
@@ -77,12 +85,7 @@ allowed_domains = ["api.example.com"]
 
 `mcp.json` may use `{{ config.<key> }}` placeholders, for example a bearer token. They are filled in from the settings for each run.
 
-## What to deliver
-
-1. The complete connector folder in `./<id>/`, with `connector.toml`, the executable (`chmod +x`), and a README listing the sources, their query keys, the actions and their args.
-2. Robust error handling. A missing token or an HTTP error must return `{"ok":false,"error":…}` with a helpful message, never a crash or a stack trace on stdout.
-3. A ping that works without any config.
-4. An example automation `example.md` that uses the connector:
+## Example automation
 
 ```markdown
 ---
@@ -99,14 +102,3 @@ enabled: false
 ---
 <prompt using {{ item.title }}, {{ item.body }}, {{ item.url }}>
 ```
-
-## How to test it
-
-```sh
-echo '{"op":"ping"}' | ./<id>/bin/<executable>
-kiwi connector add ./<id>
-kiwi connector test <id> <source> --query '{"limit":3}'
-kiwi connector act <id> <action> --item '{...fields...}' --args '{...}'
-```
-
-Then open the Kiwi app → Connectors → <id> to fill in the settings, and add the example automation.

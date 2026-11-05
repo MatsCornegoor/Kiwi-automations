@@ -1,7 +1,68 @@
-//! The Kiwi icon, drawn procedurally (no image assets or decoders needed),
-//! plus a tiny PNG encoder used by the bundle script (`--export-icon`).
+//! The Kiwi icon, a kiwi bird drawn procedurally from signed distance
+//! functions (no image assets or decoders needed), plus a tiny PNG encoder
+//! used by the bundle script (`--export-icon`).
 
-/// RGBA pixels of the app icon: a rounded indigo square with a white wave.
+type V = (f32, f32);
+
+fn len(x: f32, y: f32) -> f32 {
+    (x * x + y * y).sqrt()
+}
+
+/// Approximate distance to an ellipse (good enough for anti-aliasing).
+fn ellipse(p: V, c: V, r: V) -> f32 {
+    let (x, y) = ((p.0 - c.0) / r.0, (p.1 - c.1) / r.1);
+    (len(x, y) - 1.0) * r.0.min(r.1)
+}
+
+fn circle(p: V, c: V, r: f32) -> f32 {
+    len(p.0 - c.0, p.1 - c.1) - r
+}
+
+/// Segment from `a` to `b` whose radius tapers from `ra` to `rb`.
+fn capsule(p: V, a: V, b: V, ra: f32, rb: f32) -> f32 {
+    let (pa, ba) = ((p.0 - a.0, p.1 - a.1), (b.0 - a.0, b.1 - a.1));
+    let h = ((pa.0 * ba.0 + pa.1 * ba.1) / (ba.0 * ba.0 + ba.1 * ba.1)).clamp(0.0, 1.0);
+    len(pa.0 - ba.0 * h, pa.1 - ba.1 * h) - (ra + (rb - ra) * h)
+}
+
+fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
+    b + (a - b) * h - k * h * (1.0 - h)
+}
+
+/// Distance to the kiwi silhouette in unit coordinates (y down, the bird
+/// fills roughly 0.1..0.9). Negative inside. The eye is a hole.
+fn kiwi(p: V) -> f32 {
+    // Round, pear-shaped body, highest at the back.
+    let body = ellipse(p, (0.44, 0.52), (0.30, 0.235));
+    let back = ellipse(p, (0.36, 0.47), (0.20, 0.17));
+    let head = circle(p, (0.70, 0.39), 0.105);
+    let mut d = smin(smin(body, back, 0.06), head, 0.09);
+    // Long beak, curving down to the ground.
+    let beak = capsule(p, (0.77, 0.42), (0.85, 0.55), 0.03, 0.022).min(capsule(p, (0.85, 0.55), (0.905, 0.73), 0.022, 0.012));
+    d = smin(d, beak, 0.015);
+    // Legs and feet.
+    for (x, foot) in [(0.40f32, 0.075f32), (0.52, 0.075)] {
+        let leg = capsule(p, (x, 0.70), (x - 0.012, 0.85), 0.03, 0.025);
+        let toe = capsule(p, (x - 0.025, 0.855), (x - 0.01 + foot, 0.86), 0.021, 0.018);
+        d = d.min(leg).min(toe);
+    }
+    let eye = circle(p, (0.725, 0.37), 0.02);
+    d.max(-eye)
+}
+
+/// Coverage (0..1) of the kiwi at pixel (x, y) of a `size` square, with the
+/// bird scaled into the square minus `pad` (fraction) on every side.
+fn kiwi_coverage(x: u32, y: u32, size: u32, pad: f32) -> f32 {
+    let s = size as f32;
+    let inner = s * (1.0 - 2.0 * pad);
+    // The bird spans about 0.14..0.92 × 0.23..0.88; centre it.
+    let u = ((x as f32 + 0.5) - s * pad) / inner + 0.03;
+    let v = ((y as f32 + 0.5) - s * pad) / inner + 0.055;
+    (0.5 - kiwi((u, v)) * inner).clamp(0.0, 1.0)
+}
+
+/// RGBA pixels of the app icon: a rounded zinc square with a white kiwi.
 pub fn app_icon(size: u32) -> Vec<u8> {
     let s = size as f32;
     let mut px = vec![0u8; (size * size * 4) as usize];
@@ -23,23 +84,9 @@ pub fn app_icon(size: u32) -> Vec<u8> {
             for i in 0..3 {
                 c[i] = top[i] + (bottom[i] - top[i]) * t;
             }
-            // White wave: y = mid + amp * sin(...)
-            let u = (fx - margin) / inner;
-            let wave_y = margin + inner * (0.52 - 0.14 * (u * std::f32::consts::TAU * 0.85 - 0.6).sin());
-            let thickness = inner * 0.075;
-            let d = (fy - wave_y).abs();
-            let in_band = u > 0.16 && u < 0.84;
-            let w = if in_band { (1.0 - (d - thickness / 2.0).max(0.0) / 1.2).clamp(0.0, 1.0) } else { 0.0 };
-            // Round caps.
-            let cap = |cx: f32| {
-                let cy = margin + inner * (0.52 - 0.14 * (cx * std::f32::consts::TAU * 0.85 - 0.6).sin());
-                let dx = fx - (margin + inner * cx);
-                let dy = fy - cy;
-                (1.0 - ((dx * dx + dy * dy).sqrt() - thickness / 2.0).max(0.0) / 1.2).clamp(0.0, 1.0)
-            };
-            let w = w.max(cap(0.16)).max(cap(0.84));
+            let w = kiwi_coverage(x, y, size, 0.15);
             for i in 0..3 {
-                c[i] = c[i] * (1.0 - w) + 255.0 * w;
+                c[i] = c[i] * (1.0 - w) + 250.0 * w;
             }
             let o = ((y * size + x) * 4) as usize;
             px[o] = c[0] as u8;
@@ -53,23 +100,21 @@ pub fn app_icon(size: u32) -> Vec<u8> {
 
 /// Monochrome template icon for the macOS menu bar (black on transparent).
 pub fn tray_icon(size: u32) -> Vec<u8> {
-    let s = size as f32;
+    mask(size, 0.02, [0, 0, 0])
+}
+
+/// White kiwi on transparent, for tinting in the UI (the sidebar logo).
+pub fn logo(size: u32) -> Vec<u8> {
+    mask(size, 0.0, [255, 255, 255])
+}
+
+fn mask(size: u32, pad: f32, rgb: [u8; 3]) -> Vec<u8> {
     let mut px = vec![0u8; (size * size * 4) as usize];
-    let thickness = s * 0.13;
     for y in 0..size {
         for x in 0..size {
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let u = fx / s;
-            let wave_y = s * (0.5 - 0.22 * (u * std::f32::consts::TAU * 0.85 - 0.6).sin());
-            let d = (fy - wave_y).abs();
-            let mut a = if (0.1..0.9).contains(&u) { (1.0 - (d - thickness / 2.0).max(0.0)).clamp(0.0, 1.0) } else { 0.0 };
-            for cx in [0.1f32, 0.9] {
-                let cy = s * (0.5 - 0.22 * (cx * std::f32::consts::TAU * 0.85 - 0.6).sin());
-                let (dx, dy) = (fx - s * cx, fy - cy);
-                a = a.max((1.0 - ((dx * dx + dy * dy).sqrt() - thickness / 2.0).max(0.0)).clamp(0.0, 1.0));
-            }
             let o = ((y * size + x) * 4) as usize;
-            px[o + 3] = (a * 255.0) as u8;
+            px[o..o + 3].copy_from_slice(&rgb);
+            px[o + 3] = (kiwi_coverage(x, y, size, pad) * 255.0) as u8;
         }
     }
     px
@@ -152,6 +197,10 @@ mod tests {
         let px = app_icon(64);
         let mid = ((32 * 64 + 10) * 4) as usize;
         assert_eq!(px[mid + 3], 255);
+        // The bird is white in the middle of the body, the corner is clear.
+        let body = ((33 * 64 + 28) * 4) as usize;
+        assert!(px[body] > 240, "{}", px[body]);
+        assert_eq!(px[3], 0);
         let png = encode_png(&px, 64, 64);
         assert_eq!(&png[1..4], b"PNG");
         assert_eq!(crc32(b"IEND"), 0xae42_6082);

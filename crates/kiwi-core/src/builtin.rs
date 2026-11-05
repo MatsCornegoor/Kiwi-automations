@@ -162,5 +162,8 @@ mod tests {
     }
 }
 
-/// A ready-to-paste Claude Code prompt for building a new connector.
-pub const CONNECTOR_PROMPT: &str = include_str!("../../../docs/connector-prompt.md");
+/// How to build a connector with kiwi's MCP tools (served by `kiwi mcp`).
+pub const CONNECTOR_GUIDE: &str = include_str!("../../../docs/connector-guide.md");
+
+/// The automation file format (served by `kiwi mcp`).
+pub const AUTOMATION_GUIDE: &str = include_str!("../../../docs/automation-guide.md");

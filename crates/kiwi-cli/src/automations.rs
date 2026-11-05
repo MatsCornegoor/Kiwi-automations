@@ -188,35 +188,18 @@ pub fn run(config_dir: &Path, cmd: Cmd) -> Result<()> {
                 }
                 return Ok(());
             }
-            let db = env.db()?;
             if dry_run {
-                // Fetch without recording anything.
-                let items = if a.source().is_some() { kiwi_runner::trigger::fetch(&env, &a)? } else { vec![] };
-                let items: Vec<Option<kiwi_connector_sdk::Item>> =
-                    if a.source().is_some() { items.into_iter().map(Some).collect() } else { vec![None] };
-                let mut n = 0;
-                for it in items {
-                    if let (Some(want), Some(i)) = (&item, &it) {
-                        if &i.id != want {
-                            continue;
-                        }
-                    }
-                    let ctx = serde_json::json!({ "item": it.as_ref().map(|i| { let mut m = i.fields.clone(); m.insert("id".into(), i.id.clone().into()); m }) });
-                    for p in a.target_projects(&env.cfg, &ctx)? {
-                        if project.as_deref().is_some_and(|x| x != p) {
-                            continue;
-                        }
-                        let req = kiwi_runner::RunRequest { automation: a.clone(), project: p.clone(), item: it.clone(), trigger: "manual".into() };
-                        n += 1;
-                        println!("── {} · {}{}", a.name, p, it.as_ref().map(|i| format!(" · {}", i.id)).unwrap_or_default());
-                        println!("{}\n", kiwi_runner::run::dry_run(&env, &req)?.trim());
-                    }
-                }
-                if n == 0 {
+                let prompts = dry_run_prompts(&env, &a, project.as_deref(), item.as_deref())?;
+                if prompts.is_empty() {
                     println!("(no runs would be started)");
+                }
+                for (header, prompt) in prompts {
+                    println!("── {header}");
+                    println!("{}\n", prompt.trim());
                 }
                 return Ok(());
             }
+            let db = env.db()?;
             let reqs = collect(&env, &db, &a, &CollectOpts { ignore_dedupe: all, item, project, trigger: "manual".into() })?;
             if reqs.is_empty() {
                 println!("nothing new to run (use --all to include items that were already seen)");
@@ -258,6 +241,31 @@ pub fn run(config_dir: &Path, cmd: Cmd) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// Render the prompt of every run an automation would start now, without
+/// recording anything. Returns `(header, prompt)` pairs.
+pub fn dry_run_prompts(env: &Env, a: &Automation, project: Option<&str>, item: Option<&str>) -> Result<Vec<(String, String)>> {
+    let items: Vec<Option<kiwi_connector_sdk::Item>> =
+        if a.source().is_some() { kiwi_runner::trigger::fetch(env, a)?.into_iter().map(Some).collect() } else { vec![None] };
+    let mut out = vec![];
+    for it in items {
+        if let (Some(want), Some(i)) = (item, &it) {
+            if i.id != want {
+                continue;
+            }
+        }
+        let ctx = serde_json::json!({ "item": it.as_ref().map(|i| { let mut m = i.fields.clone(); m.insert("id".into(), i.id.clone().into()); m }) });
+        for p in a.target_projects(&env.cfg, &ctx)? {
+            if project.is_some_and(|x| x != p) {
+                continue;
+            }
+            let header = format!("{} · {}{}", a.name, p, it.as_ref().map(|i| format!(" · {}", i.id)).unwrap_or_default());
+            let req = kiwi_runner::RunRequest { automation: a.clone(), project: p, item: it.clone(), trigger: "manual".into() };
+            out.push((header, kiwi_runner::run::dry_run(env, &req)?));
+        }
+    }
+    Ok(out)
 }
 
 fn toggle(dir: &Path, name: &str, enabled: bool) -> Result<()> {

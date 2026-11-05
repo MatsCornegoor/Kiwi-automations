@@ -58,29 +58,39 @@ Issue: {{ item.url }}
 "#;
 
 pub fn run(config_dir: &Path, force: bool) -> Result<()> {
+    for line in run_quiet(config_dir, force)? {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// Like [`run`], but returns the report instead of printing it.
+pub fn run_quiet(config_dir: &Path, force: bool) -> Result<Vec<String>> {
+    let mut out = vec![];
     std::fs::create_dir_all(config_dir)?;
     let cfg_file = config_dir.join("kiwi.toml");
     if cfg_file.exists() {
-        println!("kept      {}", cfg_file.display());
+        out.push(format!("kept      {}", cfg_file.display()));
     } else {
         std::fs::write(&cfg_file, DEFAULT_CONFIG)?;
-        println!("created   {}", cfg_file.display());
+        out.push(format!("created   {}", cfg_file.display()));
     }
     let cfg = KiwiConfig::load(config_dir)?;
     let paths = cfg.paths(config_dir.to_path_buf());
     paths.ensure()?;
     for b in builtin::BUILTINS {
         let written = builtin::install(b, &paths.connectors_dir(), force)?;
-        println!("{}  connector {}", if written { "installed" } else { "kept     " }, b.id);
+        out.push(format!("{}  connector {}", if written { "installed" } else { "kept     " }, b.id));
     }
     for (name, text) in [("example-daily.md", EXAMPLE_AUTOMATION), ("example-github.md", EXAMPLE_GITHUB)] {
         let p = paths.automations_dir().join(name);
         if !p.exists() {
             std::fs::write(&p, text)?;
-            println!("created   {}", p.display());
+            out.push(format!("created   {}", p.display()));
         }
     }
-    println!("\nroot: {}", paths.root.display());
-    println!("next: add a [projects.<name>] section to {}, then `kiwi doctor`.", cfg_file.display());
-    Ok(())
+    out.push(String::new());
+    out.push(format!("root: {}", paths.root.display()));
+    out.push(format!("next: add a [projects.<name>] section to {}, then `kiwi doctor`.", cfg_file.display()));
+    Ok(out)
 }

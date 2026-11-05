@@ -61,6 +61,8 @@ pub struct RunView {
 }
 
 pub struct KiwiApp {
+    /// The sidebar logo, rendered once.
+    logo: Option<egui::TextureHandle>,
     pub config_dir: PathBuf,
     pub env: Option<Env>,
     pub env_error: Option<String>,
@@ -130,6 +132,7 @@ impl KiwiApp {
         let (tray, tray_pause) = build_tray(&tx, &ctx);
 
         let mut app = KiwiApp {
+            logo: None,
             config_dir: opts.config_dir,
             env,
             env_error,
@@ -368,16 +371,13 @@ impl KiwiApp {
             let p = widgets::pal(ui);
             let (rect, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
             ui.painter().rect_filled(rect, 6.0, p.primary);
-            let pts: Vec<egui::Pos2> = (0..=20)
-                .map(|i| {
-                    let u = i as f32 / 20.0;
-                    egui::pos2(
-                        rect.left() + 4.0 + u * 14.0,
-                        rect.center().y - 4.0 * (u * std::f32::consts::TAU * 0.85 - 0.6).sin(),
-                    )
-                })
-                .collect();
-            ui.painter().add(egui::Shape::line(pts, egui::Stroke::new(2.2, p.primary_fg)));
+            let logo = self.logo.get_or_insert_with(|| {
+                let size = 64;
+                let img = egui::ColorImage::from_rgba_unmultiplied([size, size], &crate::icon::logo(size as u32));
+                ui.ctx().load_texture("kiwi-logo", img, egui::TextureOptions::LINEAR)
+            });
+            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            ui.painter().image(logo.id(), rect.shrink(3.0), uv, p.primary_fg);
             ui.label(RichText::new("Kiwi").size(16.0).family(widgets::semibold()));
             if std::env::var("KIWI_DEV").is_ok() {
                 widgets::pill(ui, "DEV", WARN);
