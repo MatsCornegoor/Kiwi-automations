@@ -248,6 +248,14 @@ impl KiwiApp {
                         })
                         .unwrap_or_default();
                 }
+                // The config was broken at startup and has been fixed: start
+                // the engine now.
+                if self.engine.is_none() && self.engine_error.is_none() {
+                    match EngineHandle::start(self.config_dir.clone(), env.paths.socket()) {
+                        Ok(h) => self.engine = Some(h),
+                        Err(e) => self.engine_error = Some(format!("{e:#}")),
+                    }
+                }
                 self.env = Some(env);
             }
             Err(e) => self.env_error = Some(format!("{e:#}")),
@@ -570,21 +578,10 @@ impl eframe::App for KiwiApp {
                         ui.colored_label(ERR, err);
                     });
                     ui.add_space(8.0);
-                    if ui.button("Create a default configuration").clicked() {
-                        match crate::pages::settings::init_config(&self.config_dir) {
-                            Ok(()) => {
-                                self.toast("Created kiwi.toml", false);
-                                self.refresh();
-                                if let (None, Some(env)) = (&self.engine, &self.env) {
-                                    match EngineHandle::start(self.config_dir.clone(), env.paths.socket()) {
-                                        Ok(h) => self.engine = Some(h),
-                                        Err(e) => self.engine_error = Some(format!("{e:#}")),
-                                    }
-                                }
-                            }
-                            Err(e) => self.toast(format!("{e:#}"), true),
-                        }
-                    }
+                    ui.weak(format!(
+                        "Fix {} and Kiwi picks it up automatically.",
+                        self.config_dir.join("kiwi.toml").display()
+                    ));
                     return;
                 }
                 let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);

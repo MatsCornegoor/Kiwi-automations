@@ -26,7 +26,9 @@ pub struct Env {
 }
 
 impl Env {
+    /// Load the config, creating the default one first if there is none.
     pub fn load(config_dir: PathBuf) -> Result<Self> {
+        kiwi_core::config::ensure_default(&config_dir)?;
         let cfg = KiwiConfig::load(&config_dir)?;
         let paths = cfg.paths(config_dir);
         paths.ensure()?;

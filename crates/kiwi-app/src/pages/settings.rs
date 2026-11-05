@@ -3,9 +3,8 @@
 use crate::app::KiwiApp;
 use crate::widgets::{self, settings_block, settings_row, settings_section, ERR};
 use eframe::egui::{self, RichText, TextEdit, Ui};
-use kiwi_core::{builtin, config_edit, secret, KiwiConfig};
+use kiwi_core::{config_edit, secret};
 use kiwi_engine::login;
-use std::path::Path;
 
 #[derive(Default)]
 pub struct SettingsState {
@@ -31,22 +30,6 @@ fn theme_name(t: egui::ThemePreference) -> &'static str {
         egui::ThemePreference::Dark => "dark",
         egui::ThemePreference::System => "system",
     }
-}
-
-/// Write a default kiwi.toml and the built-in connectors (like `kiwi init`).
-pub fn init_config(config_dir: &Path) -> anyhow::Result<()> {
-    std::fs::create_dir_all(config_dir)?;
-    let file = config_dir.join("kiwi.toml");
-    if !file.exists() {
-        std::fs::write(&file, kiwi_core::config::DEFAULT_CONFIG)?;
-    }
-    let cfg = KiwiConfig::load(config_dir)?;
-    let paths = cfg.paths(config_dir.to_path_buf());
-    paths.ensure()?;
-    for b in builtin::BUILTINS {
-        builtin::install(b, &paths.connectors_dir(), false)?;
-    }
-    Ok(())
 }
 
 impl KiwiApp {

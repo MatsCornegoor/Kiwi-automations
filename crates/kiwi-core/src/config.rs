@@ -214,6 +214,25 @@ impl KiwiConfig {
     }
 }
 
+/// Create the default `kiwi.toml` and install the built-in connectors when
+/// there is no config yet, so a first start never needs a setup step. An
+/// existing config is never touched. Returns whether it was created.
+pub fn ensure_default(config_dir: &std::path::Path) -> Result<bool> {
+    let file = config_dir.join("kiwi.toml");
+    if file.exists() {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(config_dir).with_context(|| format!("creating {}", config_dir.display()))?;
+    std::fs::write(&file, DEFAULT_CONFIG).with_context(|| format!("writing {}", file.display()))?;
+    // Connectors live in the config folder; the data root is created when
+    // the config is loaded.
+    for b in crate::builtin::BUILTINS {
+        crate::builtin::install(b, &config_dir.join("connectors"), false)?;
+    }
+    tracing::info!(config = %file.display(), "created the default configuration");
+    Ok(true)
+}
+
 pub fn is_valid_name(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
@@ -249,6 +268,18 @@ mod tests {
         assert_eq!(cfg.projects["webshop"].base, "main");
         assert_eq!(cfg.projects["api"].base, "develop");
         assert_eq!(cfg.connector_config("github").unwrap()["token"], "literal");
+    }
+
+    #[test]
+    fn creates_the_default_config_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("cfg");
+        assert!(ensure_default(&cfg).unwrap());
+        assert!(KiwiConfig::load(&cfg).is_ok());
+        assert!(cfg.join("connectors/github/connector.toml").exists());
+        std::fs::write(cfg.join("kiwi.toml"), "max_concurrent_runs = 5\n").unwrap();
+        assert!(!ensure_default(&cfg).unwrap());
+        assert_eq!(KiwiConfig::load(&cfg).unwrap().max_concurrent_runs, 5);
     }
 
     #[test]
