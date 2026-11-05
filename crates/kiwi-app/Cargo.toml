@@ -21,7 +21,7 @@ kiwi-core.workspace = true
 kiwi-runner.workspace = true
 kiwi-connector-sdk.workspace = true
 kiwi-engine = { path = "../kiwi-engine" }
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "persistence", "wayland", "x11"] }
+eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "links", "persistence", "wayland", "x11"] }
 egui_extras = "0.37"
 tray-icon = "0.26"
 rfd = "0.17"
