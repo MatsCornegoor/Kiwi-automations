@@ -537,6 +537,16 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
         });
     }
 
+    // Never push to a protected branch (`protected_branches`, the base branch).
+    let wants_push = (pr.is_some() || a.meta.push) && ahead > 0 && run.status == RunStatus::Succeeded;
+    if wants_push && env.cfg.is_protected(&project, &branch) {
+        log.line(format!("refusing to push: `{branch}` is a protected branch"));
+        *retryable = false;
+        run.status = RunStatus::Failed;
+        run.reason = Some(format!("`{branch}` is a protected branch; kiwi only pushes its own branches for pull requests"));
+        return Ok(());
+    }
+
     // 9. pull request (pushes the branch itself)
     if let Some(pr) = &pr {
         if run.status == RunStatus::Succeeded && ahead > 0 {
@@ -574,7 +584,9 @@ fn execute_inner(env: &Env, req: &RunRequest, run: &mut Run, db: &Db, log: &mut 
 
     // 10. push (legacy `push: true`)
     if a.meta.push && ahead > 0 && !run.pushed {
-        match git::push(&mirror, &branch) {
+        // Where the mirror was cloned from, taken from kiwi.toml rather than
+        // the mirror's (writable) config.
+        match project.source().and_then(|url| git::push(&mirror, &url, &branch)) {
             Ok(()) => {
                 run.pushed = true;
                 log.line(format!("pushed {branch}"));

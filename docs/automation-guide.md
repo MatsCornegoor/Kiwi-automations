@@ -56,6 +56,8 @@ enabled: false
 
 Templates can use `item.*` (the connector's fields plus `id` and `rev`), `project.name/base/repo`, `run.id/branch/worktree/status/changed/pushed/result/cost_usd/attempt/retry_of/pr_url`, `automation.name` and `now`.
 
+Runs never write to protected branches (`protected_branches` in kiwi.toml, plus each project's base branch). Kiwi pushes only the run's own `kiwi/<automation>/<id>` branch, and Claude can't push or merge itself, so `pull_request` is the way to get work onto GitHub.
+
 ## Triggers
 
 - No `trigger`: the automation only runs when started by hand (`automation_run`).

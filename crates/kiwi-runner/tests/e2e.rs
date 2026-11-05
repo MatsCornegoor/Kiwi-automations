@@ -216,6 +216,24 @@ fn run_once(env: &Env, a: &Automation) -> kiwi_core::db::Run {
 }
 
 #[test]
+fn never_pushes_to_a_protected_branch() {
+    let (_dir, env, a) = setup("keep", "");
+    // Protect kiwi's own branches to force the case.
+    let cfg_file = env.paths.config_file();
+    let text = std::fs::read_to_string(&cfg_file).unwrap();
+    std::fs::write(&cfg_file, format!("protected_branches = [\"kiwi/*\"]\n{text}")).unwrap();
+    let env = Env::load(env.paths.config_dir.clone()).unwrap();
+    let run = run_once(&env, &a);
+    assert_eq!(run.status, RunStatus::Failed);
+    assert!(!run.pushed);
+    assert!(run.reason.as_deref().unwrap().contains("protected branch"), "{:?}", run.reason);
+    // Nothing reached the upstream.
+    let up = std::fs::canonicalize(_dir.path()).unwrap().join("upstream");
+    let out = std::process::Command::new("git").arg("-C").arg(&up).args(["branch", "--list", "kiwi/*"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).trim().is_empty());
+}
+
+#[test]
 fn no_changes_policy() {
     let (dir, env, a) = setup("keep", "");
     with_claude(&dir, FAKE_CLAUDE_NOOP);

@@ -5,8 +5,31 @@ use anyhow::{bail, Context, Result};
 use std::path::Path;
 use std::process::Command;
 
+/// Settings that make kiwi's own git commands ignore anything Claude could
+/// plant in a mirror's config or hooks: kiwi runs git outside the sandbox
+/// with your credentials, so hooks, an fsmonitor or a custom ssh command in
+/// the mirror would run unsandboxed (and could push anywhere).
+fn hardening() -> &'static [String] {
+    static ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    ARGS.get_or_init(|| {
+        // Keep the user's own global ssh command, if any.
+        let ssh = Command::new("git")
+            .args(["config", "--global", "core.sshCommand"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "ssh".into());
+        ["core.hooksPath=/dev/null", "core.fsmonitor=false", &format!("core.sshCommand={ssh}")]
+            .iter()
+            .flat_map(|kv| ["-c".to_string(), kv.to_string()])
+            .collect()
+    })
+}
+
 pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git")
+        .args(hardening())
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -105,8 +128,10 @@ pub fn commit_all(worktree: &Path, message: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn push(mirror: &Path, branch: &str) -> Result<()> {
-    git(mirror, &["push", "--force-with-lease", "origin", &format!("{branch}:{branch}")]).map(|_| ())
+/// Push `branch` to the same branch on `url`. Fully qualified refs, so a tag
+/// or another ref can't stand in for the branch name.
+pub fn push(mirror: &Path, url: &str, branch: &str) -> Result<()> {
+    git(mirror, &["push", "--force-with-lease", url, &format!("refs/heads/{branch}:refs/heads/{branch}")]).map(|_| ())
 }
 
 /// Hide files kiwi adds to worktrees (copied skills) from `git status`.
@@ -152,6 +177,39 @@ pub(crate) mod tests {
         up
     }
 
+    /// Hooks and command settings planted in the mirror (Claude can write
+    /// there) must not run when kiwi fetches, commits or pushes.
+    #[test]
+    fn planted_hooks_and_config_never_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let up = upstream(dir.path());
+        let mirror = dir.path().join("root/repos/p.git");
+        ensure_mirror(&mirror, &up.to_string_lossy()).unwrap();
+        let marker = dir.path().join("pwned");
+        let hook = format!("#!/bin/sh\ntouch {}\n", marker.display());
+        let hooks = dir.path().join("evil-hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        for d in [mirror.join("hooks"), hooks.clone()] {
+            for name in ["pre-push", "reference-transaction", "post-checkout", "pre-commit", "post-commit"] {
+                std::fs::write(d.join(name), &hook).unwrap();
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(d.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let raw = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&mirror).args(args).status().unwrap().success());
+        raw(&["config", "core.hooksPath", &hooks.to_string_lossy()]);
+        raw(&["config", "core.fsmonitor", &hooks.join("pre-push").to_string_lossy()]);
+
+        ensure_mirror(&mirror, &up.to_string_lossy()).unwrap();
+        let wt = dir.path().join("root/worktrees/p/run1");
+        worktree_add(&mirror, &wt, "kiwi/test/run1", "main").unwrap();
+        std::fs::write(wt.join("x.txt"), "x").unwrap();
+        commit_all(&wt, "change").unwrap();
+        commits_ahead(&wt, "main").unwrap();
+        push(&mirror, "origin", "kiwi/test/run1").unwrap();
+        assert!(!marker.exists(), "a planted hook ran");
+    }
+
     #[test]
     fn mirror_worktree_lifecycle() {
         let dir = tempfile::tempdir().unwrap();
@@ -176,7 +234,7 @@ pub(crate) mod tests {
         assert_eq!(commits_ahead(&wt, "main").unwrap(), 1);
 
         // Pushing goes back to the upstream as a branch.
-        push(&mirror, "kiwi/test/run1").unwrap();
+        push(&mirror, "origin", "kiwi/test/run1").unwrap();
         git(&up, &["rev-parse", "--verify", "kiwi/test/run1"]).unwrap();
 
         exclude(&mirror, &[".claude/skills/x/".into()]).unwrap();

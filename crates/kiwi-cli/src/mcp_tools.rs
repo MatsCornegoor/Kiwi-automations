@@ -117,7 +117,7 @@ fn tools() -> Vec<Tool> {
         t("project_remove", "Remove a project from kiwi.toml (its mirror and worktrees stay on disk).", obj(json!({ "name": { "type": "string" } }), &["name"])),
         // Settings.
         t("settings_get", "Global settings from kiwi.toml (concurrency, notifications, theme, Claude token, isolation lists) and kiwi's folders.", none()),
-        t("settings_set", "Change one global setting. Keys: max_concurrent_runs (integer), notify (bool), theme (system|light|dark), claude_token, claude_bin, open_command, root (strings), isolation.allow_read, isolation.allow_write, isolation.allowed_domains, isolation.deny_read (string arrays). null removes a top-level key.",
+        t("settings_set", "Change one global setting. Keys: max_concurrent_runs (integer), notify (bool), theme (system|light|dark), claude_token, claude_bin, open_command, root (strings), protected_branches (string array: branches kiwi never pushes to; each project's base is always protected), isolation.allow_read, isolation.allow_write, isolation.allowed_domains, isolation.deny_read (string arrays). null removes a top-level key.",
             obj(json!({
                 "key": { "type": "string" },
                 "value": { "description": "The new value; null to remove" },
@@ -693,6 +693,16 @@ fn settings_set(env: &Env, key: &str, value: &Value, keychain: Option<bool>) -> 
             .collect::<Result<_>>()?;
         config_edit::set_isolation_list(&file, list, &items)?;
         return Ok(format!("set isolation.{list} = {items:?}"));
+    }
+    if key == "protected_branches" {
+        let items: Vec<String> = value
+            .as_array()
+            .context("protected_branches takes an array of strings")?
+            .iter()
+            .map(|x| x.as_str().map(String::from).context("protected_branches takes an array of strings"))
+            .collect::<Result<_>>()?;
+        config_edit::set_global(&file, key, Some(items.iter().collect::<toml_edit::Array>().into()))?;
+        return Ok(format!("set protected_branches = {items:?} (each project's base branch is always protected)"));
     }
     let new: Option<toml_edit::Value> = match (key, value) {
         (_, Value::Null) => None,

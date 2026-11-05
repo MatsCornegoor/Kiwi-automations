@@ -222,6 +222,12 @@ Claude can only touch kiwi's root folder (`~/.kiwi`). Projects are cloned there 
 - `allowUnsandboxedCommands: false` and `failIfUnavailable: true` mean there is never an unsandboxed fallback.
 - The environment is cleared, so tokens in kiwi's environment never reach Claude.
 
+**Protected branches.** Runs can never write to `main`. Kiwi only pushes a run's own branch (`kiwi/<automation>/<id>`) for a pull request, and it refuses outright if that branch is protected:
+- `protected_branches` in kiwi.toml (default `["main", "master"]`, editable under **Settings → Git**) lists them. A trailing `*` matches a prefix, like `release/*`. Each project's base branch is always protected.
+- Claude can't push or merge itself: `git push`, `gh pr merge`, and the GitHub MCP tools that write commits or merge into any branch (`push_files`, `create_or_update_file`, `delete_file`, `merge_pull_request`, …) are denied in every run.
+- Kiwi's own git commands ignore hooks, `core.fsmonitor` and `core.sshCommand` from the mirror, and push to the URL in kiwi.toml rather than the mirror's `origin`. Claude can write to the mirror, and those commands run outside the sandbox with your credentials.
+- For a hard guarantee on GitHub's side as well, turn on branch protection for `main` in each repo's settings.
+
 **Strict (`isolation: strict`, macOS).** The whole `claude` process, including MCP servers and the setup script, runs under a kiwi Seatbelt profile:
 - writes are allowed only to the root and the few places Claude Code needs
 - personal folders and secrets are unreadable

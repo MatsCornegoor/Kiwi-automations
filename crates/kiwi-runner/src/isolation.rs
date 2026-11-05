@@ -22,6 +22,12 @@ pub struct Spec<'a> {
     pub mcp_servers: Vec<String>,
 }
 
+/// MCP tools (GitHub's server and look-alikes) that write commits or merge
+/// into any branch, including protected ones. Kiwi commits locally and
+/// pushes only its own branches, so these are always denied.
+const BRANCH_WRITE_TOOLS: &[&str] =
+    &["push_files", "create_or_update_file", "delete_file", "merge_pull_request", "update_ref", "create_commit"];
+
 /// Credentials that must never be readable from Bash.
 const SECRET_PATHS: &[&str] = &[
     "~/.ssh",
@@ -97,6 +103,12 @@ pub fn settings(spec: &Spec) -> Value {
     // Never let Claude edit its own isolation.
     deny.push(format!("Edit(/{}/**)", abs(spec.run_dir)));
     deny.push(format!("Read(/{}/**)", abs(spec.run_dir)));
+    // Pushing and merging go through kiwi, which never pushes to protected
+    // branches (see `protected_branches`).
+    deny.extend(["Bash(git push)", "Bash(git push:*)", "Bash(gh pr merge:*)"].map(String::from));
+    for server in &spec.mcp_servers {
+        deny.extend(BRANCH_WRITE_TOOLS.iter().map(|t| format!("mcp__{server}__{t}")));
+    }
 
     // In strict mode the outer Seatbelt profile contains the whole process;
     // macOS refuses nested sandboxes, so the inner Bash sandbox is turned off
@@ -243,6 +255,10 @@ mod tests {
         assert_eq!(s["sandbox"]["enabled"], true);
         assert_eq!(s["sandbox"]["allowUnsandboxedCommands"], false);
         assert_eq!(s["sandbox"]["failIfUnavailable"], true);
+        let deny: Vec<String> = serde_json::from_value(s["permissions"]["deny"].clone()).unwrap();
+        assert!(deny.contains(&"Bash(git push:*)".to_string()));
+        assert!(deny.contains(&"mcp__github__push_files".to_string()));
+        assert!(deny.contains(&"mcp__github__merge_pull_request".to_string()));
         let deny_read: Vec<String> = serde_json::from_value(s["sandbox"]["filesystem"]["denyRead"].clone()).unwrap();
         assert!(deny_read.contains(&home().to_string_lossy().into_owned()));
         assert!(deny_read.contains(&"/kiwiroot/runs".to_string()));

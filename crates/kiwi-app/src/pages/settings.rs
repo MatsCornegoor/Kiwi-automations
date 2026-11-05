@@ -13,6 +13,7 @@ pub struct SettingsState {
     token: String,
     keychain: bool,
     domains: String,
+    protected: String,
     error: Option<String>,
 }
 
@@ -41,6 +42,7 @@ impl KiwiApp {
             s.token = env.cfg.claude_token.clone().unwrap_or_default();
             s.keychain = cfg!(target_os = "macos");
             s.domains = env.cfg.isolation.allowed_domains.join("\n");
+            s.protected = env.cfg.protected_branches.join("\n");
             s.loaded = true;
         }
         let file = env.paths.config_file();
@@ -158,6 +160,24 @@ impl KiwiApp {
                     let r = widgets::lines_edit(ui, domains, "registry.npmjs.org", 4);
                     if r.lost_focus() && widgets::split_lines(domains) != env.cfg.isolation.allowed_domains {
                         save.push(config_edit::set_isolation_list(&file, "allowed_domains", &widgets::split_lines(domains)));
+                    }
+                },
+            );
+        });
+
+        // Git
+        settings_section(ui, "Git", |ui| {
+            let protected = &mut self.settings.protected;
+            settings_block(
+                ui,
+                true,
+                "Protected branches",
+                Some("Kiwi never pushes to these branches, and Claude can't push or merge on its own. Runs only push their own branches for pull requests. Each project's base branch is always protected. One per line; end with * for a prefix, like release/*."),
+                |ui| {
+                    let r = widgets::lines_edit(ui, protected, "main", 3);
+                    let list = widgets::split_lines(protected);
+                    if r.lost_focus() && list != env.cfg.protected_branches {
+                        save.push(config_edit::set_global(&file, "protected_branches", Some(list.iter().collect::<toml_edit::Array>().into())));
                     }
                 },
             );

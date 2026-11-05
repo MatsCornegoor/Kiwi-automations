@@ -32,6 +32,11 @@ pub struct KiwiConfig {
     pub open_command: Option<String>,
     #[serde(default)]
     pub isolation: IsolationConfig,
+    /// Branches kiwi never pushes to and Claude can't write to. Each
+    /// project's base branch is always protected too. A trailing `*` matches
+    /// a prefix (`release/*`).
+    #[serde(default = "default_protected_branches")]
+    pub protected_branches: Vec<String>,
     #[serde(default)]
     pub projects: BTreeMap<String, ProjectConfig>,
     /// Per-connector configuration, passed to the connector as `config`.
@@ -103,6 +108,10 @@ impl Default for IsolationConfig {
     }
 }
 
+fn default_protected_branches() -> Vec<String> {
+    vec!["main".into(), "master".into()]
+}
+
 fn default_root() -> String {
     std::env::var("KIWI_ROOT").unwrap_or_else(|_| "~/.kiwi".into())
 }
@@ -140,6 +149,8 @@ pub const DEFAULT_CONFIG: &str = r#"# kiwi configuration — see PLAN.md
 # root = "~/.kiwi"                        # the only folder Claude can touch
 max_concurrent_runs = 2
 notify = true
+# Branches kiwi never pushes to; each project's base branch is always protected.
+protected_branches = ["main", "master"]
 # claude_token = "keychain:kiwi-claude"   # from `claude setup-token`
 
 [isolation]
@@ -196,6 +207,16 @@ impl KiwiConfig {
 
     pub fn paths(&self, config_dir: PathBuf) -> Paths {
         Paths::new(config_dir, self.root())
+    }
+
+    /// Whether `branch` may never be pushed to in `project`.
+    pub fn is_protected(&self, project: &ProjectConfig, branch: &str) -> bool {
+        let branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+        branch == project.base
+            || self.protected_branches.iter().any(|p| match p.strip_suffix('*') {
+                Some(prefix) => branch.starts_with(prefix),
+                None => p == branch,
+            })
     }
 
     pub fn project(&self, name: &str) -> Result<&ProjectConfig> {
@@ -280,6 +301,20 @@ mod tests {
         std::fs::write(cfg.join("kiwi.toml"), "max_concurrent_runs = 5\n").unwrap();
         assert!(!ensure_default(&cfg).unwrap());
         assert_eq!(KiwiConfig::load(&cfg).unwrap().max_concurrent_runs, 5);
+    }
+
+    #[test]
+    fn protected_branches() {
+        let cfg = KiwiConfig::parse("protected_branches = [\"main\", \"release/*\"]\n[projects.web]\npath = \"/x\"\nbase = \"develop\"\n").unwrap();
+        let web = &cfg.projects["web"];
+        for b in ["main", "refs/heads/main", "develop", "release/1.2"] {
+            assert!(cfg.is_protected(web, b), "{b}");
+        }
+        for b in ["kiwi/fix/123", "feature/main", "releases"] {
+            assert!(!cfg.is_protected(web, b), "{b}");
+        }
+        // Defaults when the key is missing.
+        assert_eq!(KiwiConfig::parse("").unwrap().protected_branches, ["main", "master"]);
     }
 
     #[test]

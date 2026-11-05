@@ -69,7 +69,7 @@ pub fn open(req: PrRequest) -> Result<String> {
         .clone()
         .or_else(|| github_repo(&url))
         .with_context(|| format!("can't tell the GitHub repo from `{url}`; set `repo = \"owner/name\"` on the project"))?;
-    git::git(req.mirror, &["push", "--force-with-lease", &url, &format!("{0}:{0}", req.branch)]).context("pushing the branch")?;
+    git::push(req.mirror, &url, req.branch).context("pushing the branch")?;
     std::fs::write(&req.body_file, &req.body)?;
     let gh = gh_bin().context("the GitHub CLI `gh` is not installed (brew install gh, then gh auth login)")?;
     let mut cmd = Command::new(gh);
