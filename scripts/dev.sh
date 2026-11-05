@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Dev build: the Flow app (debug) on an isolated instance for this checkout.
+# Dev build: the Kiwi app (debug) on an isolated instance for this checkout.
 #
 #   scripts/dev.sh            build and open the app on the dev instance
 #   scripts/dev.sh --fake     use a fake `claude` that streams a scripted session (free, fast)
 #   scripts/dev.sh --watch    rebuild + relaunch on Rust changes (needs cargo-watch)
-#   scripts/dev.sh --headless run the engine without the app (`flow up`)
+#   scripts/dev.sh --headless run the engine without the app (`kiwi up`)
 #   scripts/dev.sh --reset    wipe the dev instance first
 #
-# Config and data live in .dev/ (never ~/.config/flow or ~/.flow), so a dev
-# instance runs side by side with your real Flow app.
+# Config and data live in .dev/ (never ~/.config/kiwi or ~/.kiwi), so a dev
+# instance runs side by side with your real Kiwi app.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-DEV="${FLOW_DEV_DIR:-$REPO/.dev}"
+DEV="${KIWI_DEV_DIR:-$REPO/.dev}"
 FAKE=0 WATCH=0 RESET=0 HEADLESS=0
 for arg in "$@"; do
   case "$arg" in
@@ -25,9 +25,9 @@ for arg in "$@"; do
   esac
 done
 
-export FLOW_CONFIG_DIR="$DEV/config"
-export FLOW_ROOT="$DEV/root"
-export FLOW_DEV=1
+export KIWI_CONFIG_DIR="$DEV/config"
+export KIWI_ROOT="$DEV/root"
+export KIWI_DEV=1
 
 if [[ $RESET == 1 ]]; then
   rm -rf "$DEV"
@@ -38,28 +38,28 @@ echo "building (debug)…"
 cargo build --manifest-path "$REPO/Cargo.toml" --quiet
 BIN="$REPO/target/debug"
 
-if [[ ! -f "$FLOW_CONFIG_DIR/flow.toml" ]]; then
-  "$BIN/flow" init >/dev/null
-  sed -i.bak "s/^notify = true/notify = false/" "$FLOW_CONFIG_DIR/flow.toml"
-  rm -f "$FLOW_CONFIG_DIR/flow.toml.bak"
+if [[ ! -f "$KIWI_CONFIG_DIR/kiwi.toml" ]]; then
+  "$BIN/kiwi" init >/dev/null
+  sed -i.bak "s/^notify = true/notify = false/" "$KIWI_CONFIG_DIR/kiwi.toml"
+  rm -f "$KIWI_CONFIG_DIR/kiwi.toml.bak"
 
   # A demo project with an obvious bug.
   mkdir -p "$DEV/demo"
   (
     cd "$DEV/demo"
     git init -q -b main
-    printf '# demo\n\nA tiny project for trying flow.\n' > README.md
+    printf '# demo\n\nA tiny project for trying kiwi.\n' > README.md
     printf 'def add(a, b):\n    return a - b\n\n\ndef mul(a, b):\n    return a * b\n' > calc.py
-    git add . && git -c user.name=flow -c user.email=flow@localhost commit -qm "initial demo"
+    git add . && git -c user.name=kiwi -c user.email=kiwi@localhost commit -qm "initial demo"
   )
-  cat >> "$FLOW_CONFIG_DIR/flow.toml" <<EOF
+  cat >> "$KIWI_CONFIG_DIR/kiwi.toml" <<EOF
 
 [projects.demo]
 path = "$DEV/demo"
 base = "main"
 EOF
 
-  cat > "$FLOW_CONFIG_DIR/automations/demo-fix.md" <<'EOF'
+  cat > "$KIWI_CONFIG_DIR/automations/demo-fix.md" <<'EOF'
 ---
 description: Fix the bug in calc.py (try "Run now")
 projects: [demo]
@@ -73,7 +73,7 @@ enabled: false
 The add() function in calc.py is wrong. Fix it, then commit with the message "fix add".
 EOF
 
-  cat > "$FLOW_CONFIG_DIR/automations/demo-hourly.md" <<'EOF'
+  cat > "$KIWI_CONFIG_DIR/automations/demo-hourly.md" <<'EOF'
 ---
 description: Built-in timer demo — runs every hour while enabled
 trigger:
@@ -111,18 +111,18 @@ emit '{"type":"assistant","message":{"content":[{"type":"text","text":"Fixed add
 emit '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"num_turns":4,"result":"Fixed add() (fake session).","session_id":"'"$sid"'","permission_denials":[{"tool_name":"Bash"}]}' 0
 EOF
   chmod +x "$DEV/fake-claude"
-  grep -q '^claude_bin' "$FLOW_CONFIG_DIR/flow.toml" || sed -i.bak "1i\\
+  grep -q '^claude_bin' "$KIWI_CONFIG_DIR/kiwi.toml" || sed -i.bak "1i\\
 claude_bin = \"$DEV/fake-claude\"
-" "$FLOW_CONFIG_DIR/flow.toml"
-  rm -f "$FLOW_CONFIG_DIR/flow.toml.bak"
+" "$KIWI_CONFIG_DIR/kiwi.toml"
+  rm -f "$KIWI_CONFIG_DIR/kiwi.toml.bak"
   echo "using fake claude"
 else
-  sed -i.bak '/^claude_bin = .*fake-claude/d' "$FLOW_CONFIG_DIR/flow.toml"; rm -f "$FLOW_CONFIG_DIR/flow.toml.bak"
+  sed -i.bak '/^claude_bin = .*fake-claude/d' "$KIWI_CONFIG_DIR/kiwi.toml"; rm -f "$KIWI_CONFIG_DIR/kiwi.toml.bak"
 fi
 
 echo "dev instance: $DEV"
 if [[ $HEADLESS == 1 ]]; then
-  exec "$BIN/flow" up --no-check
+  exec "$BIN/kiwi" up --no-check
 fi
 if [[ $WATCH == 1 ]]; then
   if ! command -v cargo-watch >/dev/null; then
@@ -130,6 +130,6 @@ if [[ $WATCH == 1 ]]; then
     exit 1
   fi
   cd "$REPO"
-  exec cargo watch -q -w crates -w connectors -x build -s "$BIN/flow-app"
+  exec cargo watch -q -w crates -w connectors -x build -s "$BIN/kiwi-app"
 fi
-exec "$BIN/flow-app"
+exec "$BIN/kiwi-app"

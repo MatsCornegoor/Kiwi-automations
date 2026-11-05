@@ -1,4 +1,4 @@
-You are building a **connector** for *flow*, a local tool that runs Claude Code sessions automatically. A connector is a small program that fetches work items from a service and can write results back to it.
+You are building a **connector** for *kiwi*, a local tool that runs Claude Code sessions automatically. A connector is a small program that fetches work items from a service and can write results back to it.
 
 ## What I want
 
@@ -21,7 +21,7 @@ A connector is a folder:
 
 ### The protocol
 
-flow starts the executable once per call. It writes **one JSON line** to stdin. The program must print **one JSON line** to stdout and exit. Logs go to stderr, never stdout. Calls are killed after `timeout` seconds (default 60).
+kiwi starts the executable once per call. It writes **one JSON line** to stdin. The program must print **one JSON line** to stdout and exit. Logs go to stderr, never stdout. Calls are killed after `timeout` seconds (default 60).
 
 ```json
 → {"op":"ping"}
@@ -31,7 +31,7 @@ flow starts the executable once per call. It writes **one JSON line** to stdin. 
 ← {"ok":true,"items":[{"id":"linear:ENG-12","rev":"2026-11-04T10:00:00Z","fields":{"title":"…","body":"…","url":"https://…"}}]}
 
 → {"op":"act","action":"comment","item":{"id":"…","rev":"…","fields":{…}},
-   "run":{"id":"…","automation":"…","project":"…","branch":"flow/…","base":"main","status":"succeeded","changed":true,"pushed":false,"repo":"owner/name","result":"Claude's final message"},
+   "run":{"id":"…","automation":"…","project":"…","branch":"kiwi/…","base":"main","status":"succeeded","changed":true,"pushed":false,"repo":"owner/name","result":"Claude's final message"},
    "args":{...from the automation, already templated...},"config":{...settings...}}
 ← {"ok":true,"result":{...anything...}}
 
@@ -39,7 +39,7 @@ On failure: {"ok":false,"error":"human readable message"}
 ```
 
 Rules for items:
-- `id` must be **stable and unique** within the connector. Prefix it with the connector id, e.g. `linear:ENG-12`. flow uses it to run each item only once.
+- `id` must be **stable and unique** within the connector. Prefix it with the connector id, e.g. `linear:ENG-12`. kiwi uses it to run each item only once.
 - `rev` must change when the item changes meaningfully, e.g. an `updated_at` timestamp. Automations with `retrigger: on-change` run again when `rev` changes.
 - Put everything a prompt might need in `fields`. Use `title`, `body` and `url` where they apply, because templates reference them as `{{ item.title }}`. Include whatever an action needs to find the item again, such as `task_id` or `repo` plus `number`.
 - Return at most `query.limit` items (default 50). Paginate if needed.
@@ -104,9 +104,9 @@ enabled: false
 
 ```sh
 echo '{"op":"ping"}' | ./<id>/bin/<executable>
-flow connector add ./<id>
-flow connector test <id> <source> --query '{"limit":3}'
-flow connector act <id> <action> --item '{...fields...}' --args '{...}'
+kiwi connector add ./<id>
+kiwi connector test <id> <source> --query '{"limit":3}'
+kiwi connector act <id> <action> --item '{...fields...}' --args '{...}'
 ```
 
-Then open the Flow app → Connectors → <id> to fill in the settings, and add the example automation.
+Then open the Kiwi app → Connectors → <id> to fill in the settings, and add the example automation.

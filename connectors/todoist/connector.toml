@@ -2,7 +2,7 @@ id = "todoist"
 version = "0.1.0"
 description = "Todoist tasks as a source; comment on, label and complete tasks"
 sdk = "1"
-command = "flow-todoist"
+command = "kiwi-todoist"
 
 [[settings]]
 key = "token"

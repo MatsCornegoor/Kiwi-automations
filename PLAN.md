@@ -1,4 +1,4 @@
-# flow: local Claude Code automation runner
+# kiwi: local Claude Code automation runner
 
 A local automation tool written in Rust. Data from connectors (GitHub, Todoist, timers and more) triggers headless Claude Code sessions. Each run gets its own isolated git worktree, and everything runs on your machine whenever it is on.
 
@@ -9,7 +9,7 @@ A local automation tool written in Rust. Data from connectors (GitHub, Todoist, 
 | [Orca](https://github.com/stablyai/orca) automations | Schedules (presets, cron, RRULE), `precheck`, a missed-run grace window, fresh or reused sessions, run history with Succeeded/Failed/Skipped, manual `run` and `rerun`, the "create disabled, test, enable" flow |
 | [bb](https://github.com/get-bb/bb) connectors | Forkable built-in connectors that use only the public SDK, connectors installed from a local path or git, connector identity that can be renamed when forked, bundled skills, worktree setup scripts |
 
-**What flow adds:** automations triggered by data sources rather than only by time, one automation fanned out over many projects, no GUI required, and strict isolation of every run.
+**What kiwi adds:** automations triggered by data sources rather than only by time, one automation fanned out over many projects, no GUI required, and strict isolation of every run.
 
 ## Goals
 
@@ -19,13 +19,13 @@ A local automation tool written in Rust. Data from connectors (GitHub, Todoist, 
 - Data sources are connectors. GitHub, Todoist and the timer ship as built-ins, and every built-in can be forked.
 - Runs happen while the computer is on. A launchd agent runs the daemon and catches up on missed runs after wake.
 - Automations are short markdown files that reference Claude skills and connectors.
-- Claude can only touch the flow root folder.
+- Claude can only touch the kiwi root folder.
 
 ## Concepts
 
 | Concept | Description |
 |---|---|
-| **Project** | A git repo registered in `flow.toml`. flow keeps its own bare mirror clone of it under `~/.flow/repos/` |
+| **Project** | A git repo registered in `kiwi.toml`. kiwi keeps its own bare mirror clone of it under `~/.kiwi/repos/` |
 | **Connector** | A directory with a `connector.toml` manifest and an executable that speaks JSON-RPC over stdio. A connector can provide **sources** (fetch items), **actions** (write-backs), **skills** and an **MCP server** |
 | **Automation** | A markdown file with frontmatter for the trigger, projects, skill, Claude options and actions. The body is the prompt template |
 | **Run** | One item × one project, handled in one worktree by one Claude session, with its result stored in SQLite |
@@ -40,18 +40,18 @@ A local automation tool written in Rust. Data from connectors (GitHub, Todoist, 
  │  timer      │                                                   │  claude -p        │
  │  ext: any   │ ◄── actions (comment, close task) ────────────────┴───────────────────┘
  └─────────────┘
-        flowd (launchd agent)  ◄── unix socket ──►  flow CLI
+        kiwid (launchd agent)  ◄── unix socket ──►  kiwi CLI
 ```
 
 ### Workspace layout
 
 ```
 crates/
-  flow-core/        # config, automation parsing, scheduler, dedupe (SQLite)
-  flow-runner/      # mirrors, worktrees, setup scripts, claude process, logs, isolation
-  flow-connector-sdk/  # protocol types + helpers for writing connectors in Rust
-  flowd/            # daemon (tokio), unix socket API
-  flow-cli/         # `flow` binary
+  kiwi-core/        # config, automation parsing, scheduler, dedupe (SQLite)
+  kiwi-runner/      # mirrors, worktrees, setup scripts, claude process, logs, isolation
+  kiwi-connector-sdk/  # protocol types + helpers for writing connectors in Rust
+  kiwid/            # daemon (tokio), unix socket API
+  kiwi-cli/         # `kiwi` binary
 connectors/
   github/           # built-in, SDK-only, forkable
   todoist/
@@ -61,19 +61,19 @@ connectors/
 ### Files on disk
 
 ```
-~/.config/flow/
-  flow.toml                      # projects, global limits, connector credentials (keychain refs)
+~/.config/kiwi/
+  kiwi.toml                      # projects, global limits, connector credentials (keychain refs)
   automations/*.md
   connectors/<id>/                  # installed or forked connectors
 
-~/.flow/                         # the ONLY folder Claude can touch
+~/.kiwi/                         # the ONLY folder Claude can touch
   repos/<project>.git            # bare mirror clones (fetched before each run)
   worktrees/<project>/<run-id>/
   runs/<run-id>/settings.json    # generated Claude settings
   runs/<run-id>/mcp.json         # merged connector MCP config
   logs/<run-id>.jsonl            # claude stream-json output
   logs/<run-id>.md               # readable transcript of the session
-  flow.db                        # SQLite: seen items, runs, schedules
+  kiwi.db                        # SQLite: seen items, runs, schedules
 ```
 
 ### Crates
@@ -82,10 +82,10 @@ connectors/
 
 ## Configuration
 
-### `flow.toml`
+### `kiwi.toml`
 
 ```toml
-root = "~/.flow"
+root = "~/.kiwi"
 max_concurrent_runs = 2
 
 [projects.webshop]
@@ -98,10 +98,10 @@ path = "~/code/api"
 base = "main"
 
 [connectors.github]
-token = "keychain:flow-github"             # fallback: `gh auth token`
+token = "keychain:kiwi-github"             # fallback: `gh auth token`
 
 [connectors.todoist]
-token = "keychain:flow-todoist"
+token = "keychain:kiwi-todoist"
 ```
 
 ### Automation file (`automations/fix-labelled-issues.md`)
@@ -130,7 +130,7 @@ on_success:
   - github.comment: "Draft fix on branch {{run.branch}}"
 on_failure: []
 cleanup: keep-if-changed            # keep | keep-if-changed | delete
-enabled: false                      # create disabled, test with `flow automations run`, then enable
+enabled: false                      # create disabled, test with `kiwi automations run`, then enable
 ---
 Use the fix-issue skill on this GitHub issue.
 
@@ -149,7 +149,7 @@ A connector is a directory:
 ```
 connectors/github/
   connector.toml
-  bin/flow-github            # any executable (Rust via SDK, or bb/python/bash)
+  bin/kiwi-github            # any executable (Rust via SDK, or bb/python/bash)
   skills/fix-issue/SKILL.md
   mcp.json                   # optional MCP server exposed to Claude during runs
 ```
@@ -158,7 +158,7 @@ connectors/github/
 id = "github"                # identity: renamed when forked
 version = "0.1.0"
 sdk = "1"                    # protocol version floor
-command = "bin/flow-github"
+command = "bin/kiwi-github"
 
 [provides]
 sources = ["issues", "prs", "notifications"]
@@ -182,13 +182,13 @@ allowed_domains = ["github.com", "api.github.com"]   # merged into the run's san
 
 - **Dedupe:** SQLite stores `(automation, item.id, item.rev)`. An item fires once. With `retrigger: on-change` it fires again when `rev` changes.
 - **Timer** is a source that yields one item per tick.
-- **Built-ins are forkable.** They use only `flow-connector-sdk`. `flow connector fork github my-github` copies the source, renames the identity and builds it.
-- **Install:** `flow connector add ./path` or `flow connector add git+https://…`.
+- **Built-ins are forkable.** They use only `kiwi-connector-sdk`. `kiwi connector fork github my-github` copies the source, renames the identity and builds it.
+- **Install:** `kiwi connector add ./path` or `kiwi connector add git+https://…`.
 - **Skills and MCP:** for each connector in `uses`, the connector's skills are linked into `<worktree>/.claude/skills`, and its MCP server goes into the run's `mcp.json`. Claude can then act on the source directly, for example by commenting on an issue.
 
 ## Runner
 
-1. `git -C repos/<project>.git fetch`, then `worktree add worktrees/<project>/<run> -b flow/<automation>/<short-id> origin/<base>`
+1. `git -C repos/<project>.git fetch`, then `worktree add worktrees/<project>/<run> -b kiwi/<automation>/<short-id> origin/<base>`
 2. Run `precheck`. A non-zero exit records the run as **Skipped**.
 3. Run the project's `setup` script inside the worktree, under the same isolation as Claude.
 4. Link connector skills, then write `settings.json` and `mcp.json` for the run.
@@ -198,11 +198,11 @@ allowed_domains = ["github.com", "api.github.com"]   # merged into the run's san
 
 A tokio semaphore caps parallel runs globally, with a default per-project limit of 1.
 
-Results reach your own checkout through `git push origin flow/...`, or by adding the mirror as a remote: `git remote add flow ~/.flow/repos/webshop.git`.
+Results reach your own checkout through `git push origin kiwi/...`, or by adding the mirror as a remote: `git remote add kiwi ~/.kiwi/repos/webshop.git`.
 
 ## Isolation
 
-The rule: **Claude can only touch `~/.flow`.** Bare mirrors keep git metadata inside the root as well. A worktree's `.git` file points to `repos/<project>.git/worktrees/...` and never to your real checkout.
+The rule: **Claude can only touch `~/.kiwi`.** Bare mirrors keep git metadata inside the root as well. A worktree's `.git` file points to `repos/<project>.git/worktrees/...` and never to your real checkout.
 
 ### Layer 1: standard (default)
 
@@ -215,8 +215,8 @@ The runner generates `runs/<run>/settings.json` for each run:
     "blockReadsOutsideWorkingDirectories": true,
     "allow": [
       "Read", "Glob", "Grep",
-      "Edit(//Users/<me>/.flow/worktrees/webshop/<run>/**)",
-      "Write(//Users/<me>/.flow/worktrees/webshop/<run>/**)",
+      "Edit(//Users/<me>/.kiwi/worktrees/webshop/<run>/**)",
+      "Write(//Users/<me>/.kiwi/worktrees/webshop/<run>/**)",
       "Bash(pnpm test:*)", "Bash(git commit:*)"
     ]
   },
@@ -226,8 +226,8 @@ The runner generates `runs/<run>/settings.json` for each run:
     "failIfUnavailable": true,
     "filesystem": {
       "denyRead":  ["~/"],
-      "allowRead": ["~/.flow", "~/.npm", "~/.cargo"],
-      "allowWrite": ["~/.flow/repos/webshop.git"]
+      "allowRead": ["~/.kiwi", "~/.npm", "~/.cargo"],
+      "allowWrite": ["~/.kiwi/repos/webshop.git"]
     },
     "credentials": { "files": [{ "path": "~/.ssh", "mode": "deny" }] },
     "network": {
@@ -243,9 +243,9 @@ The runner starts Claude like this:
 ```
 claude -p "<rendered prompt>" \
   --output-format stream-json \
-  --settings ~/.flow/runs/<run>/settings.json \
+  --settings ~/.kiwi/runs/<run>/settings.json \
   --setting-sources project,local \
-  --strict-mcp-config --mcp-config ~/.flow/runs/<run>/mcp.json \
+  --strict-mcp-config --mcp-config ~/.kiwi/runs/<run>/mcp.json \
   --model <model> --max-budget-usd <usd>
 ```
 
@@ -259,54 +259,54 @@ claude -p "<rendered prompt>" \
 
 ### Layer 2: strict (opt-in, `isolation: strict`)
 
-- Wrap the whole `claude` process (plus the MCP servers and the setup script) in a flow Seatbelt profile with `sandbox-exec -f flow.sb claude …`. The profile denies writes everywhere except `~/.flow`, `~/.claude*` and `$TMPDIR`, and denies reads of sensitive folders such as `~/.ssh` and `~/Documents`. Borrow from `@anthropic-ai/sandbox-runtime`.
+- Wrap the whole `claude` process (plus the MCP servers and the setup script) in a kiwi Seatbelt profile with `sandbox-exec -f kiwi.sb claude …`. The profile denies writes everywhere except `~/.kiwi`, `~/.claude*` and `$TMPDIR`, and denies reads of sensitive folders such as `~/.ssh` and `~/Documents`. Borrow from `@anthropic-ai/sandbox-runtime`.
 - macOS may refuse nested Seatbelt sandboxes. If it does, disable Claude Code's inner sandbox in strict mode and enforce the network rules in the outer profile.
-- Possible later step: run `flowd` as a dedicated macOS user that owns `~/.flow`, so Unix permissions do the isolation.
+- Possible later step: run `kiwid` as a dedicated macOS user that owns `~/.kiwi`, so Unix permissions do the isolation.
 
 ### Isolation tests (part of M0)
 
 Each test runs as an automated run and checks that the operation is **refused**:
 - reading `~/.ssh/id_*` through the Read tool and through Bash
-- writing a file outside `~/.flow` through Edit and through Bash
+- writing a file outside `~/.kiwi` through Edit and through Bash
 - `curl` to a domain that isn't on the allowlist
 - an environment variable such as `GITHUB_TOKEN` being visible inside the session
 
 ## Running while the computer is on
 
-- `flow install` writes a launchd **LaunchAgent** (`RunAtLoad`, `KeepAlive`), so `flowd` runs while you're logged in. On Linux it writes a `systemd --user` unit instead.
-- `flowd` stores `last_fired_at` for each automation. On startup or wake, a missed schedule fires **once** if it falls within `missed_run_grace`. Older misses are recorded as Skipped.
+- `kiwi install` writes a launchd **LaunchAgent** (`RunAtLoad`, `KeepAlive`), so `kiwid` runs while you're logged in. On Linux it writes a `systemd --user` unit instead.
+- `kiwid` stores `last_fired_at` for each automation. On startup or wake, a missed schedule fires **once** if it falls within `missed_run_grace`. Older misses are recorded as Skipped.
 - Changes to automations, connectors and projects are picked up on the next scheduler tick (every 20s).
 
 ## CLI
 
 ```
-flow install | uninstall | status
+kiwi install | uninstall | status
 
-flow automations list | show <name> | create | edit <name>
-flow automations enable <name> | disable <name>
-flow automations run <name> [--project p] [--dry-run]
-flow automations runs <name>
-flow automations remove <name>
+kiwi automations list | show <name> | create | edit <name>
+kiwi automations enable <name> | disable <name>
+kiwi automations run <name> [--project p] [--dry-run]
+kiwi automations runs <name>
+kiwi automations remove <name>
 
-flow runs [--failed]
-flow logs <run> [-f]
-flow rerun <run>
-flow open <run>                  # open worktree in editor, or in Orca via `orca` CLI
+kiwi runs [--failed]
+kiwi logs <run> [-f]
+kiwi rerun <run>
+kiwi open <run>                  # open worktree in editor, or in Orca via `orca` CLI
 
-flow connector list | add <src> | fork <id> <new-id> | remove <id>
-flow connector test <id> <source> --query '{...}'
+kiwi connector list | add <src> | fork <id> <new-id> | remove <id>
+kiwi connector test <id> <source> --query '{...}'
 ```
 
 ## Milestones
 
 | | Scope | Done when |
 |---|---|---|
-| **M0** | Cargo workspace, `flow.toml` + automation parsing, bare mirrors, worktree creation, setup script, Layer 1 isolation, `flow automations run` spawning `claude -p` with streamed logs, isolation tests | A manual run produces a branch in a worktree, and all isolation tests pass |
+| **M0** | Cargo workspace, `kiwi.toml` + automation parsing, bare mirrors, worktree creation, setup script, Layer 1 isolation, `kiwi automations run` spawning `claude -p` with streamed logs, isolation tests | A manual run produces a branch in a worktree, and all isolation tests pass |
 | **M1** | SQLite run history, `runs` / `logs` / `rerun`, `precheck`, cleanup policies | Runs are inspectable and repeatable |
-| **M2** | `flowd` daemon, unix socket, schedules (presets, cron, RRULE), launchd install, missed-run grace, enable/disable | A timer automation fires on its own and catches up after sleep |
-| **M3** | `flow-connector-sdk`, JSON-RPC protocol, `timer` as a connector, `github` connector (sources, actions, skills, MCP), dedupe | A labelled GitHub issue triggers a run and gets a comment back |
+| **M2** | `kiwid` daemon, unix socket, schedules (presets, cron, RRULE), launchd install, missed-run grace, enable/disable | A timer automation fires on its own and catches up after sleep |
+| **M3** | `kiwi-connector-sdk`, JSON-RPC protocol, `timer` as a connector, `github` connector (sources, actions, skills, MCP), dedupe | A labelled GitHub issue triggers a run and gets a comment back |
 | **M4** | `todoist` connector, multi-project fan-out and routing, per-project concurrency, `connector add` / `fork` | One automation runs across several projects; a forked connector works next to its original |
-| **M5** | macOS notifications, `flow open` with the Orca integration, strict isolation, hot-reload, maybe a small local web UI | — |
+| **M5** | macOS notifications, `kiwi open` with the Orca integration, strict isolation, hot-reload, maybe a small local web UI | — |
 
 ## Open questions
 
@@ -321,21 +321,21 @@ All milestones M0–M5 are implemented, apart from the optional web UI. Where th
 
 - **Run limits:** `claude -p` has no documented `--max-turns`, so runs are capped with `claude.max_budget_usd` (`--max-budget-usd`) and `claude.timeout`.
 - **Strict isolation:** macOS refuses nested Seatbelt sandboxes (`sandbox_apply: Operation not permitted`). Strict mode therefore:
-  - runs the whole process under flow's own profile
+  - runs the whole process under kiwi's own profile
   - only allows outbound connections to localhost
   - starts a per-run allowlist proxy and sets `HTTPS_PROXY`
   - turns off Claude Code's own Bash sandbox
 - **`autocommit`:** defaults to true. It commits whatever Claude left uncommitted so the branch carries the work.
 - **Tool hints:** the system prompt lists the allowed tools, so Claude runs commands one at a time instead of chaining a denied command.
-- **`flow selftest`:** this is how the M0 isolation tests are delivered. It runs real sessions that try to read and write outside the root, reach a domain that isn't allowlisted, and read a secret from flow's environment, then confirms that committing inside the worktree still works. It also flags steps the model didn't attempt, since those checks are inconclusive.
-- **Socket path:** if the daemon socket path would exceed the unix socket length limit, it falls back to `/tmp/flowd-<hash>.sock`.
+- **`kiwi selftest`:** this is how the M0 isolation tests are delivered. It runs real sessions that try to read and write outside the root, reach a domain that isn't allowlisted, and read a secret from kiwi's environment, then confirms that committing inside the worktree still works. It also flags steps the model didn't attempt, since those checks are inconclusive.
+- **Socket path:** if the daemon socket path would exceed the unix socket length limit, it falls back to `/tmp/kiwid-<hash>.sock`.
 
 ## Desktop app iteration (2026-11-04)
 
-- **Connectors:** "plugins" are now called connectors everywhere. That covers the `connectors/` folder, `connector.toml`, the `[connectors.<id>]` config section, `flow connector …`, and `flow-connector-sdk`.
+- **Connectors:** "plugins" are now called connectors everywhere. That covers the `connectors/` folder, `connector.toml`, the `[connectors.<id>]` config section, `kiwi connector …`, and `kiwi-connector-sdk`.
 - **Built-in timer:** the timer is part of the app, not a connector. Use `trigger.schedule` (presets, cron, RRULE) or `poll: every …`.
-- **Desktop app:** the web UI is gone. Flow is a native egui/eframe app (`crates/flow-app`, bundled as `Flow.app`) that runs the engine in-process (`crates/flow-engine`, formerly `flowd`). Closing the window keeps Flow running in the menu bar. It can start at login. The CLI talks to the app over the same socket, and `flow up` remains for headless machines.
+- **Desktop app:** the web UI is gone. Kiwi is a native egui/eframe app (`crates/kiwi-app`, bundled as `Kiwi.app`) that runs the engine in-process (`crates/kiwi-engine`, formerly `kiwid`). Closing the window keeps Kiwi running in the menu bar. It can start at login. The CLI talks to the app over the same socket, and `kiwi up` remains for headless machines.
 - **Forms, not text fields:** automations are edited in a form and written back as minimal frontmatter (`automation::to_markdown`). Connector settings come from `[[settings]]` in the manifest, and secrets can go to the Keychain. Projects and global settings are edited through `config_edit`, which uses `toml_edit` so comments are kept.
-- **Connector authoring:** `docs/connector-prompt.md` is a Claude Code prompt for building new connectors. It's available in the app, through `flow connector prompt`, and in the docs.
-- **Pull requests:** `pull_request: { draft }` replaces the Git options under *After the run*. Auto-commit is always on, and opening a PR pushes the branch. The bundled `flow-pr` skill loads automatically (with an override in `~/.config/flow/skills/` if you want one). It has Claude write `.flow/pr.md` inside the sandbox. Flow then pushes and runs `gh pr create` outside the sandbox and stores `pr_url` on the run.
-- **Look:** the app follows shadcn/ui: zinc tokens for light and dark, Geist, outline buttons, segmented tabs and outline badges (`crates/flow-app/src/widgets.rs`).
+- **Connector authoring:** `docs/connector-prompt.md` is a Claude Code prompt for building new connectors. It's available in the app, through `kiwi connector prompt`, and in the docs.
+- **Pull requests:** `pull_request: { draft }` replaces the Git options under *After the run*. Auto-commit is always on, and opening a PR pushes the branch. The bundled `kiwi-pr` skill loads automatically (with an override in `~/.config/kiwi/skills/` if you want one). It has Claude write `.kiwi/pr.md` inside the sandbox. Kiwi then pushes and runs `gh pr create` outside the sandbox and stores `pr_url` on the run.
+- **Look:** the app follows shadcn/ui: zinc tokens for light and dark, Geist, outline buttons, segmented tabs and outline badges (`crates/kiwi-app/src/widgets.rs`).

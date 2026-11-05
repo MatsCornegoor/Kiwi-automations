@@ -1,4 +1,4 @@
-//! Todoist connector for flow (Todoist API v1).
+//! Todoist connector for kiwi (Todoist API v1).
 //!
 //! Source `tasks`. Query keys:
 //! - `filter`: a Todoist filter, e.g. `"@claude & !subtask"` (recommended)
@@ -14,7 +14,7 @@
 //! Config: `token` (required; Settings → Integrations → Developer).
 
 use anyhow::{bail, Context, Result};
-use flow_connector_sdk::{get, serve, ActRequest, FetchRequest, Item, Connector};
+use kiwi_connector_sdk::{get, serve, ActRequest, FetchRequest, Item, Connector};
 use serde_json::{json, Map, Value};
 
 const API: &str = "https://api.todoist.com/api/v1";
@@ -29,7 +29,7 @@ struct Client {
 impl Client {
     fn new(config: &Map<String, Value>) -> Result<Self> {
         let token = get::cfg(config, "token")
-            .context("todoist needs `token` in [connectors.todoist] (e.g. token = \"keychain:flow-todoist\")")?
+            .context("todoist needs `token` in [connectors.todoist] (e.g. token = \"keychain:kiwi-todoist\")")?
             .to_string();
         let api = get::cfg(config, "api").unwrap_or(API).trim_end_matches('/').to_string();
         Ok(Self { api, token })
@@ -38,7 +38,7 @@ impl Client {
     fn send(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
         let r = ureq::request(method, &format!("{}{}", self.api, path))
             .set("Authorization", &format!("Bearer {}", self.token))
-            .set("User-Agent", "flow-todoist");
+            .set("User-Agent", "kiwi-todoist");
         let res = match body {
             Some(b) => r.send_json(b),
             None => r.call(),

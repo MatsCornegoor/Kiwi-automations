@@ -1,6 +1,6 @@
 .PHONY: dev dev-fake dev-watch dev-headless dev-reset app install build test lint
 
-dev:          ## debug build of the Flow app on an isolated dev instance (.dev/) with a demo project
+dev:          ## debug build of the Kiwi app on an isolated dev instance (.dev/) with a demo project
 	scripts/dev.sh
 
 dev-fake:     ## same, with a fake claude that streams a scripted session (no API cost)
@@ -15,10 +15,10 @@ dev-headless: ## dev instance without the app (engine only)
 dev-reset:    ## wipe the dev instance
 	rm -rf .dev
 
-app:          ## build target/Flow.app (release)
+app:          ## build target/Kiwi.app (release)
 	scripts/bundle-macos.sh
 
-install:      ## build Flow.app and copy it to /Applications
+install:      ## build Kiwi.app and copy it to /Applications
 	scripts/bundle-macos.sh --install
 
 build:

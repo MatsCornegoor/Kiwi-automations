@@ -2,7 +2,7 @@ id = "github"
 version = "0.1.0"
 description = "GitHub issues, pull requests and notifications"
 sdk = "1"
-command = "flow-github"
+command = "kiwi-github"
 
 [provides]
 sources = ["issues", "prs", "notifications"]

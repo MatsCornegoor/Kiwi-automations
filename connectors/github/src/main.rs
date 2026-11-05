@@ -1,4 +1,4 @@
-//! GitHub connector for flow.
+//! GitHub connector for kiwi.
 //!
 //! Sources
 //! - `issues` / `prs`: GitHub search. Query keys: `q` (raw search string) or
@@ -15,7 +15,7 @@
 //! Config: `token` (default: `gh auth token`), `api` (default api.github.com).
 
 use anyhow::{bail, Context, Result};
-use flow_connector_sdk::{get, serve, ActRequest, FetchRequest, Item, Connector};
+use kiwi_connector_sdk::{get, serve, ActRequest, FetchRequest, Item, Connector};
 use serde_json::{json, Map, Value};
 
 struct GitHub;
@@ -50,7 +50,7 @@ impl Client {
             .set("Authorization", &format!("Bearer {}", self.token))
             .set("Accept", "application/vnd.github+json")
             .set("X-GitHub-Api-Version", "2022-11-28")
-            .set("User-Agent", "flow-github")
+            .set("User-Agent", "kiwi-github")
     }
 
     fn send(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
@@ -289,18 +289,18 @@ impl Connector for GitHub {
                     .map(String::from)
                     .or_else(|| run.repo.clone())
                     .or_else(|| req.item.as_ref().and_then(|i| i.str("repo").map(String::from)))
-                    .context("no repo: set `repo` on the project in flow.toml")?;
+                    .context("no repo: set `repo` on the project in kiwi.toml")?;
                 let title = get::str(&req.args, "title")
                     .map(String::from)
-                    .or_else(|| req.item.as_ref().and_then(|i| i.str("title").map(|t| format!("flow: {t}"))))
-                    .unwrap_or_else(|| format!("flow: {}", run.automation));
+                    .or_else(|| req.item.as_ref().and_then(|i| i.str("title").map(|t| format!("kiwi: {t}"))))
+                    .unwrap_or_else(|| format!("kiwi: {}", run.automation));
                 let mut body = get::str(&req.args, "body").map(String::from).unwrap_or_default();
                 if body.is_empty() {
                     body = run.result.clone().unwrap_or_default();
                     if let Some(n) = req.item.as_ref().and_then(|i| i.fields.get("number").and_then(Value::as_i64)) {
                         body.push_str(&format!("\n\nCloses #{n}"));
                     }
-                    body.push_str(&format!("\n\n_Opened by flow run `{}`._", run.id));
+                    body.push_str(&format!("\n\n_Opened by kiwi run `{}`._", run.id));
                 }
                 let draft = req.args.get("draft").and_then(Value::as_bool).unwrap_or(true);
                 let r = c.send(

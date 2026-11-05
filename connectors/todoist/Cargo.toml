@@ -1,16 +1,16 @@
 [package]
-name = "flow-todoist"
+name = "kiwi-todoist"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Built-in todoist connector for flow"
+description = "Built-in todoist connector for kiwi"
 
 [[bin]]
-name = "flow-todoist"
+name = "kiwi-todoist"
 path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
 serde_json.workspace = true
-flow-connector-sdk.workspace = true
+kiwi-connector-sdk.workspace = true
 ureq.workspace = true

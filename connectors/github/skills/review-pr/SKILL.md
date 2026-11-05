@@ -1,11 +1,11 @@
 ---
 name: review-pr
-description: Review a GitHub pull request checked out in the current worktree. Use when a flow automation hands you a pull request to review.
+description: Review a GitHub pull request checked out in the current worktree. Use when a kiwi automation hands you a pull request to review.
 ---
 
 # Review a pull request
 
-You are running unattended inside an isolated git worktree created by flow.
+You are running unattended inside an isolated git worktree created by kiwi.
 The worktree is based on the PR's base branch; the prompt contains the PR's
 title, body, link and head branch.
 

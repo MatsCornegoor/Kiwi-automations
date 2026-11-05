@@ -1026,130 +1026,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "flow-app"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "eframe",
- "egui_extras",
- "flow-connector-sdk",
- "flow-core",
- "flow-engine",
- "flow-runner",
- "rfd",
- "serde",
- "serde_json",
- "serde_yaml",
- "toml_edit 0.22.27",
- "tracing",
- "tracing-subscriber",
- "tray-icon",
-]
-
-[[package]]
-name = "flow-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "clap",
- "flow-connector-sdk",
- "flow-core",
- "flow-engine",
- "flow-runner",
- "serde",
- "serde_json",
- "serde_yaml",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "flow-connector-sdk"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "flow-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "croner",
- "dirs 5.0.1",
- "flow-connector-sdk",
- "humantime",
- "minijinja",
- "rrule",
- "rusqlite",
- "serde",
- "serde_json",
- "serde_yaml",
- "tempfile",
- "toml",
- "toml_edit 0.22.27",
- "tracing",
- "wait-timeout",
-]
-
-[[package]]
-name = "flow-engine"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "flow-connector-sdk",
- "flow-core",
- "flow-runner",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "flow-github"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "flow-connector-sdk",
- "serde_json",
- "ureq",
-]
-
-[[package]]
-name = "flow-runner"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "flow-connector-sdk",
- "flow-core",
- "serde",
- "serde_json",
- "tempfile",
- "tracing",
- "wait-timeout",
-]
-
-[[package]]
-name = "flow-todoist"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "flow-connector-sdk",
- "serde_json",
- "ureq",
-]
-
-[[package]]
 name = "foldhash"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1978,6 +1854,130 @@ name = "khronos_api"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
+
+[[package]]
+name = "kiwi-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "eframe",
+ "egui_extras",
+ "kiwi-connector-sdk",
+ "kiwi-core",
+ "kiwi-engine",
+ "kiwi-runner",
+ "rfd",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "toml_edit 0.22.27",
+ "tracing",
+ "tracing-subscriber",
+ "tray-icon",
+]
+
+[[package]]
+name = "kiwi-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "kiwi-connector-sdk",
+ "kiwi-core",
+ "kiwi-engine",
+ "kiwi-runner",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "kiwi-connector-sdk"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kiwi-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "croner",
+ "dirs 5.0.1",
+ "humantime",
+ "kiwi-connector-sdk",
+ "minijinja",
+ "rrule",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tempfile",
+ "toml",
+ "toml_edit 0.22.27",
+ "tracing",
+ "wait-timeout",
+]
+
+[[package]]
+name = "kiwi-engine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "kiwi-connector-sdk",
+ "kiwi-core",
+ "kiwi-runner",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "kiwi-github"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "kiwi-connector-sdk",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
+name = "kiwi-runner"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "kiwi-connector-sdk",
+ "kiwi-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "wait-timeout",
+]
+
+[[package]]
+name = "kiwi-todoist"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "kiwi-connector-sdk",
+ "serde_json",
+ "ureq",
+]
 
 [[package]]
 name = "kurbo"

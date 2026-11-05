@@ -1,13 +1,13 @@
 [workspace]
 resolver = "2"
 members = [
-  "crates/flow-connector-sdk",
-  "crates/flow-core",
-  "crates/flow-runner",
-  "crates/flow-engine",
-  "crates/flow-app",
+  "crates/kiwi-connector-sdk",
+  "crates/kiwi-core",
+  "crates/kiwi-runner",
+  "crates/kiwi-engine",
+  "crates/kiwi-app",
 
-  "crates/flow-cli",
+  "crates/kiwi-cli",
   "connectors/github",
   "connectors/todoist",
 ]
@@ -27,6 +27,6 @@ chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ureq = { version = "2", features = ["json"] }
-flow-connector-sdk = { path = "crates/flow-connector-sdk" }
-flow-core = { path = "crates/flow-core" }
-flow-runner = { path = "crates/flow-runner" }
+kiwi-connector-sdk = { path = "crates/kiwi-connector-sdk" }
+kiwi-core = { path = "crates/kiwi-core" }
+kiwi-runner = { path = "crates/kiwi-runner" }

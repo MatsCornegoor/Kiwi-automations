@@ -1,0 +1,25 @@
+[package]
+name = "kiwi-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The `kiwi` command line"
+
+[[bin]]
+name = "kiwi"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+kiwi-core.workspace = true
+kiwi-runner.workspace = true
+kiwi-connector-sdk.workspace = true
+kiwi-engine = { path = "../kiwi-engine" }
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+serde_yaml.workspace = true
