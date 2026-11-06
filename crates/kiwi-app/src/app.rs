@@ -406,20 +406,21 @@ impl KiwiApp {
             }
         });
         ui.add_space(12.0);
+        use widgets::Icon;
         let active_runs = self.snapshot.as_ref().map(|s| s.active.len()).unwrap_or(0);
-        let items: [(&str, Page, String); 5] = [
-            ("Automations", Page::Automations, format!("{}", self.automations.len())),
-            ("Runs", Page::Runs, if active_runs > 0 { format!("{active_runs} active") } else { String::new() }),
-            ("Connectors", Page::Connectors, String::new()),
-            ("Projects", Page::Projects, self.env.as_ref().map(|e| e.cfg.projects.len().to_string()).unwrap_or_default()),
-            ("Settings", Page::Settings, String::new()),
+        let items: [(Icon, &str, Page, String); 5] = [
+            (Icon::Zap, "Automations", Page::Automations, format!("{}", self.automations.len())),
+            (Icon::Play, "Runs", Page::Runs, if active_runs > 0 { format!("{active_runs} active") } else { String::new() }),
+            (Icon::Plug, "Connectors", Page::Connectors, String::new()),
+            (Icon::Folder, "Projects", Page::Projects, self.env.as_ref().map(|e| e.cfg.projects.len().to_string()).unwrap_or_default()),
+            (Icon::Gear, "Settings", Page::Settings, String::new()),
         ];
-        for (label, page, badge) in items {
+        for (icon, label, page, badge) in items {
             let selected = match (&self.page, &page) {
                 (Page::Automation(_), Page::Automations) | (Page::Run(_), Page::Runs) => true,
                 (a, b) => a == b,
             };
-            if widgets::nav_item(ui, label, &badge, selected).clicked() {
+            if widgets::nav_item(ui, Some(icon), label, &badge, selected).clicked() {
                 self.page = page;
                 self.refresh();
             }

@@ -273,14 +273,21 @@ pub fn back_link(ui: &mut Ui, text: &str) -> egui::Response {
 }
 
 /// Sidebar item: full width, accent background when active or hovered.
-pub fn nav_item(ui: &mut Ui, label: &str, badge: &str, selected: bool) -> egui::Response {
+pub fn nav_item(ui: &mut Ui, icon: Option<Icon>, label: &str, badge: &str, selected: bool) -> egui::Response {
     let p = pal(ui);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
     if selected || resp.hovered() {
         ui.painter().rect_filled(rect, 6.0, p.accent);
     }
-    let fam = if selected { medium() } else { FontFamily::Proportional };
-    ui.painter().text(egui::pos2(rect.left() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::new(14.0, fam), p.fg);
+    let fam = FontFamily::Proportional;
+    let mut x = rect.left() + 10.0;
+    if let Some(icon) = icon {
+        let color = if selected || resp.hovered() { p.fg } else { p.muted_fg };
+        let r = egui::Rect::from_center_size(egui::pos2(x + 8.0, rect.center().y), egui::vec2(16.0, 16.0));
+        paint_icon(ui.painter(), icon, r, color);
+        x += 26.0;
+    }
+    ui.painter().text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::new(14.0, fam), p.fg);
     if !badge.is_empty() {
         ui.painter().text(
             egui::pos2(rect.right() - 10.0, rect.center().y),
@@ -291,6 +298,86 @@ pub fn nav_item(ui: &mut Ui, label: &str, badge: &str, selected: bool) -> egui::
         );
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Line icons for the sidebar, drawn in the style of Lucide (24-unit grid,
+/// round strokes) so no icon font or image assets are needed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Icon {
+    Zap,
+    Play,
+    Plug,
+    Folder,
+    Gear,
+}
+
+/// Paint `icon` scaled into `rect` (a square; the 24-unit grid fills it).
+pub fn paint_icon(painter: &egui::Painter, icon: Icon, rect: egui::Rect, color: Color32) {
+    let k = rect.width() / 24.0;
+    let at = |x: f32, y: f32| egui::pos2(rect.left() + x * k, rect.top() + y * k);
+    let stroke = Stroke::new(1.5, color);
+    let closed = |pts: &[(f32, f32)], r: f32| egui::Shape::closed_line(rounded(pts, r).into_iter().map(|(x, y)| at(x, y)).collect(), stroke);
+    let line = |a: (f32, f32), b: (f32, f32)| egui::Shape::line_segment([at(a.0, a.1), at(b.0, b.1)], stroke);
+    match icon {
+        Icon::Zap => {
+            painter.add(closed(&[(13.5, 2.0), (4.0, 14.0), (12.0, 14.0), (10.5, 22.0), (20.0, 10.0), (12.0, 10.0)], 1.2));
+        }
+        Icon::Play => {
+            painter.circle_stroke(at(12.0, 12.0), 10.0 * k, stroke);
+            painter.add(closed(&[(10.0, 8.0), (16.0, 12.0), (10.0, 16.0)], 0.8));
+        }
+        Icon::Plug => {
+            painter.add(line((9.0, 2.0), (9.0, 7.0)));
+            painter.add(line((15.0, 2.0), (15.0, 7.0)));
+            let mut body = vec![(6.0, 7.0), (18.0, 7.0), (18.0, 11.0)];
+            body.extend((1..12).map(|i| {
+                let a = std::f32::consts::PI * i as f32 / 12.0;
+                (12.0 + 6.0 * a.cos(), 11.0 + 6.0 * a.sin())
+            }));
+            body.push((6.0, 11.0));
+            painter.add(closed(&body, 1.0));
+            painter.add(line((12.0, 17.0), (12.0, 22.0)));
+        }
+        Icon::Folder => {
+            painter.add(closed(&[(2.0, 4.0), (9.0, 4.0), (11.0, 7.0), (22.0, 7.0), (22.0, 20.0), (2.0, 20.0)], 2.0));
+        }
+        Icon::Gear => {
+            let (teeth, mut pts) = (8, vec![]);
+            for t in 0..teeth {
+                let base = std::f32::consts::TAU * t as f32 / teeth as f32;
+                for (da, r) in [(-0.30, 7.6), (-0.17, 10.0), (0.17, 10.0), (0.30, 7.6)] {
+                    let a = base + da;
+                    pts.push((12.0 + r * a.cos(), 12.0 + r * a.sin()));
+                }
+            }
+            painter.add(closed(&pts, 0.7));
+            painter.circle_stroke(at(12.0, 12.0), 3.0 * k, stroke);
+        }
+    }
+}
+
+/// Round the corners of a closed polygon with radius `r` (clamped to half of
+/// each edge), sampling each corner as a quadratic curve.
+fn rounded(pts: &[(f32, f32)], r: f32) -> Vec<(f32, f32)> {
+    let n = pts.len();
+    let mut out = Vec::with_capacity(n * 5);
+    for i in 0..n {
+        let (a, v, b) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+        let towards = |p: (f32, f32)| {
+            let (dx, dy) = (p.0 - v.0, p.1 - v.1);
+            let len = (dx * dx + dy * dy).sqrt();
+            let d = r.min(len / 2.0) / len;
+            (v.0 + dx * d, v.1 + dy * d)
+        };
+        let (p1, p2) = (towards(a), towards(b));
+        for s in 0..=4 {
+            let t = s as f32 / 4.0;
+            let (u, w) = ((1.0 - t) * (1.0 - t), t * t);
+            let m = 2.0 * t * (1.0 - t);
+            out.push((u * p1.0 + m * v.0 + w * p2.0, u * p1.1 + m * v.1 + w * p2.1));
+        }
+    }
+    out
 }
 
 /// shadcn Tabs: a muted track with the active option raised.

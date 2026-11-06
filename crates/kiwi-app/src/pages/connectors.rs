@@ -93,7 +93,7 @@ impl KiwiApp {
                 for c in &connectors {
                     let selected = self.connectors.selected.as_deref() == Some(c.id());
                     let ok = matches!(self.connectors.ping.get(c.id()), Some(Ok(_)));
-                    let r = widgets::nav_item(ui, &format!("    {}", c.id()), "", selected);
+                    let r = widgets::nav_item(ui, None, &format!("    {}", c.id()), "", selected);
                     let dot = egui::pos2(r.rect.left() + 13.0, r.rect.center().y);
                     ui.painter().circle_filled(dot, 4.0, if ok { OK } else { egui::Color32::GRAY });
                     if r.clicked() {
