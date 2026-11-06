@@ -408,6 +408,9 @@ fn execute_inner(
         domains.extend(p.manifest.network.allowed_domains.iter().cloned());
     }
     let (mcp_file, mcp_servers, mcp_hosts) = write_mcp(env, a, &run_dir)?;
+    // The rendered mcp.json holds connector credentials and is only read when
+    // Claude starts: remove it once Claude exits, or on any earlier error.
+    let mcp_guard = RemoveOnDrop(mcp_file.clone());
     let spec = isolation::Spec {
         mode: a.meta.isolation.clone(),
         root: &paths.root,
@@ -550,7 +553,9 @@ fn execute_inner(
     // Claude's work: only differences from this snapshot count.
     let start_state = git::uncommitted_state(&worktree).ok();
     log.line(format!("starting claude ({})", claude_bin.display()));
-    let out = inv.run()?;
+    let out = inv.run();
+    drop(mcp_guard);
+    let out = out?;
     let title = format!("Run {} · {} · {}", run.id, a.name, req.project);
     match crate::transcript::write(&title, &inv.prompt, &inv.log_file, &paths.transcript_file(&run.id)) {
         Ok(()) => log.line(format!("transcript {}", paths.transcript_file(&run.id).display())),
@@ -723,6 +728,17 @@ fn write_mcp(env: &Env, a: &Automation, run_dir: &Path) -> Result<(Option<PathBu
     std::fs::write(&file, serde_json::to_string_pretty(&json!({ "mcpServers": servers }))?)?;
     restrict_file(&file);
     Ok((Some(file), names, hosts))
+}
+
+/// Removes a file when dropped.
+struct RemoveOnDrop(Option<PathBuf>);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        if let Some(p) = &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }
 
 fn restrict_dir(p: &Path) {
