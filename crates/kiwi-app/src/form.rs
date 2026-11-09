@@ -202,7 +202,8 @@ fn action_list(rows: &[ActionRow]) -> Result<Vec<BTreeMap<String, Value>>> {
             continue;
         }
         let args = r.args.trim();
-        let v = if args.starts_with('{') {
+        // `{{ … }}` is a template string; a JSON object can never start with `{{`.
+        let v = if args.starts_with('{') && !args.starts_with("{{") {
             serde_json::from_str(args).map_err(|e| anyhow::anyhow!("arguments for `{target}` are not valid JSON: {e}"))?
         } else if args.is_empty() {
             Value::Object(Default::default())
@@ -482,7 +483,10 @@ mod tests {
             args: String::new(),
             fields: vec![QueryRow { key: "labels".into(), value: r#"["working"]"#.into() }, QueryRow { key: "remove".into(), value: "".into() }],
         }];
-        f.on_success = vec![ActionRow { target: "github.comment".into(), args: "Done on {{ run.branch }}".into(), fields: vec![] }];
+        f.on_success = vec![
+            ActionRow { target: "github.comment".into(), args: "Done on {{ run.branch }}".into(), fields: vec![] },
+            ActionRow { target: "github.comment".into(), args: "{{ run.result }}".into(), fields: vec![] },
+        ];
         f.on_failure = vec![ActionRow { target: "github.label".into(), args: r#"{"labels":["needs-human"]}"#.into(), fields: vec![] }];
         f.prompt = "Fix {{ item.title }}".into();
         let name = f.save(&dir, None).unwrap();
@@ -497,6 +501,7 @@ mod tests {
         assert_eq!(back.poll, "10m");
         assert_eq!(back.projects_mode, ProjectsMode::Route);
         assert_eq!(back.on_success[0].args, "Done on {{ run.branch }}");
+        assert_eq!(back.on_success[1].args, "{{ run.result }}", "a template that starts with `{{` is not JSON");
         assert_eq!(a.on_start().unwrap()[0].args, serde_json::json!({ "labels": ["working"] }), "empty fields are left out");
         assert_eq!(back.on_start[0].fields.len(), 1);
 
