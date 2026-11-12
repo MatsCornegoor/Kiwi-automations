@@ -632,6 +632,108 @@ pub fn multi_select(
     changed
 }
 
+/// Single-select combobox with search. `options` are `(value, label)`; while
+/// they load (`None`) the popup shows a spinner. Typed text that matches no
+/// option can still be used as the value. Returns true when the value changed.
+pub fn search_select(
+    ui: &mut Ui,
+    id_salt: &str,
+    value: &mut String,
+    options: Option<&[(String, String)]>,
+    search: &mut String,
+    placeholder: &str,
+    width: f32,
+) -> bool {
+    let p = pal(ui);
+    let mut changed = false;
+    let shown = options
+        .and_then(|o| o.iter().find(|(v, _)| v == value))
+        .map(|(_, l)| l.clone())
+        .unwrap_or_else(|| value.clone());
+
+    let field = ui.scope_builder(egui::UiBuilder::new().id_salt((id_salt, "field")).sense(egui::Sense::click()), |ui| {
+        Frame::new()
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin { left: 8, right: 32, top: 5, bottom: 5 })
+            .show(ui, |ui| {
+                ui.set_width(width - 42.0);
+                ui.set_min_height(22.0);
+                if shown.is_empty() {
+                    ui.label(RichText::new(placeholder).color(p.muted_fg));
+                } else {
+                    ui.add(egui::Label::new(RichText::new(&shown).color(p.fg)).truncate());
+                }
+            });
+    });
+    let resp = field.response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let rect = resp.rect;
+    paint_chevron(ui.painter(), egui::pos2(rect.right() - 16.0, rect.center().y), p.muted_fg);
+
+    egui::Popup::from_toggle_button_response(&resp)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(rect.width())
+        .show(|ui| {
+            ui.add(egui::TextEdit::singleline(search).hint_text("Search…").desired_width(f32::INFINITY).margin(Margin::symmetric(8, 6)))
+                .request_focus();
+            ui.add_space(2.0);
+            let q = search.trim().to_lowercase();
+            let mut pick = None;
+            let mut row = |ui: &mut Ui, v: &str, label: &str| {
+                let (row, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
+                if r.hovered() || v == value.as_str() {
+                    ui.painter().rect_filled(row, 4.0, p.accent);
+                }
+                ui.painter().text(egui::pos2(row.left() + 10.0, row.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::new(14.0, FontFamily::Proportional), p.fg);
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    pick = Some(v.to_string());
+                }
+            };
+            match options {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new("Loading…").color(p.muted_fg));
+                    });
+                }
+                Some(opts) => {
+                    let matches: Vec<&(String, String)> =
+                        opts.iter().filter(|(v, l)| q.is_empty() || v.to_lowercase().contains(&q) || l.to_lowercase().contains(&q)).collect();
+                    let typed = search.trim().to_string();
+                    let exact = opts.iter().any(|(v, _)| v.eq_ignore_ascii_case(&typed));
+                    if matches.is_empty() && typed.is_empty() {
+                        ui.add_space(6.0);
+                        ui.vertical_centered(|ui| ui.label(RichText::new("No results.").color(p.muted_fg)));
+                        ui.add_space(6.0);
+                    }
+                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        for (v, l) in matches {
+                            row(ui, v, l);
+                        }
+                        if !typed.is_empty() && !exact {
+                            row(ui, &typed, &format!("Use “{typed}”"));
+                        }
+                    });
+                }
+            }
+            if !value.is_empty() {
+                ui.separator();
+                if ui.small_button("Clear").clicked() {
+                    pick = Some(String::new());
+                }
+            }
+            if let Some(v) = pick {
+                if v != *value {
+                    *value = v;
+                    changed = true;
+                }
+                search.clear();
+                ui.close();
+            }
+        });
+    changed
+}
+
 // ---- settings list ----------------------------------------------------------
 
 /// Space above each section, so sections read as separate groups.

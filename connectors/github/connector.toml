@@ -41,7 +41,7 @@ key = "repos"
 label = "Repositories"
 kind = "multi"
 choices = true
-help = "Leave empty to search everything you can see (use `q` or `extra` to narrow it down)."
+help = "The GitHub repos of your projects (set under Projects). Leave empty to search everything you can see (use `q` or `extra` to narrow it down)."
 [[sources.issues.fields]]
 key = "labels"
 label = "Labels"
@@ -82,6 +82,7 @@ key = "repos"
 label = "Repositories"
 kind = "multi"
 choices = true
+help = "The GitHub repos of your projects (set under Projects)."
 [[sources.prs.fields]]
 key = "labels"
 label = "Labels"

@@ -143,6 +143,20 @@ impl KiwiApp {
         if !f.choices {
             return Some(Ok(f.options.clone()));
         }
+        // GitHub repositories come from the projects, not from everything the
+        // account can see: an automation can only run in a registered project.
+        if c.id() == "github" && f.key == "repos" {
+            let projects = self.env.as_ref().map(|e| e.cfg.projects.clone()).unwrap_or_default();
+            let mut out: Vec<kiwi_connector_sdk::Choice> = vec![];
+            for (name, p) in &projects {
+                if let Some(r) = p.repo.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                    if !out.iter().any(|o| o.value == r) {
+                        out.push(kiwi_connector_sdk::Choice::new(r, format!("{r} · {name}")));
+                    }
+                }
+            }
+            return Some(Ok(out));
+        }
         let values: serde_json::Map<String, serde_json::Value> = f
             .depends_on
             .iter()
@@ -236,8 +250,10 @@ impl KiwiApp {
                         let declared = registry.get(cid).map(|c| (c.clone(), c.fields(&format!("action.{action}")).to_vec(), c.manifest.actions.get(action).and_then(|a| a.text_arg.clone())));
                         match declared {
                             Some((c, fields, text_arg)) if !fields.is_empty() => {
-                                // A plain-text argument means the action's text field.
-                                if let Some(k) = text_arg.filter(|_| !row.args.trim().is_empty() && !row.args.trim_start().starts_with('{')) {
+                                // A plain-text argument means the action's text field
+                                // (`{{ … }}` is a template, not a JSON object).
+                                let a = row.args.trim_start();
+                                if let Some(k) = text_arg.filter(|_| !a.is_empty() && (!a.starts_with('{') || a.starts_with("{{"))) {
                                     row.fields.retain(|f| f.key != k);
                                     row.fields.push(QueryRow { key: k, value: std::mem::take(&mut row.args) });
                                 }
@@ -826,18 +842,13 @@ fn field_input(ui: &mut Ui, id: egui::Id, f: &Field, value: &mut String, options
             let mut items = list(value);
             let before = items.clone();
             match loaded.filter(|o| !o.is_empty()) {
+                None if f.choices && loaded.is_some() => {
+                    ui.weak("Nothing to choose from yet.");
+                }
                 Some(opts) => {
-                    ui.horizontal_wrapped(|ui| {
-                        let mut drop = None;
-                        for (i, it) in items.iter().enumerate() {
-                            let label = opts.iter().find(|o| &o.value == it).map(|o| o.label.as_str()).unwrap_or(it);
-                            if ui.small_button(format!("{label}  ×")).clicked() {
-                                drop = Some(i);
-                            }
-                        }
-                        if let Some(i) = drop {
-                            items.remove(i);
-                        }
+                    // The add button, with the chosen values below it (right-aligned,
+                    // like the other controls in a settings row).
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                         let mut add = None;
                         ComboBox::from_id_salt(id).selected_text("+ Add").width(180.0).show_ui(ui, |ui| {
                             for o in opts.iter().filter(|o| !items.contains(&o.value)) {
@@ -848,6 +859,20 @@ fn field_input(ui: &mut Ui, id: egui::Id, f: &Field, value: &mut String, options
                         });
                         if let Some(v) = add {
                             items.push(v);
+                        }
+                        if !items.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                let mut drop = None;
+                                for (i, it) in items.iter().enumerate() {
+                                    let label = opts.iter().find(|o| &o.value == it).map(|o| o.label.as_str()).unwrap_or(it);
+                                    if ui.small_button(format!("{label}  ×")).clicked() {
+                                        drop = Some(i);
+                                    }
+                                }
+                                if let Some(i) = drop {
+                                    items.remove(i);
+                                }
+                            });
                         }
                     });
                 }

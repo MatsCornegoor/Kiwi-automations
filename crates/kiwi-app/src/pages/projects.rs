@@ -6,6 +6,22 @@ use eframe::egui::{self, RichText, TextEdit, Ui};
 use kiwi_core::config::ProjectConfig;
 use kiwi_core::config_edit;
 
+use crate::app::Msg;
+
+/// After picking a repo, fill in the name and remote when they're still empty.
+fn fill_from_repo(form: &mut ProjectForm) {
+    let repo = form.repo.trim();
+    if repo.is_empty() {
+        return;
+    }
+    if form.name.trim().is_empty() && form.original.is_none() {
+        form.name = repo.rsplit('/').next().unwrap_or(repo).to_string();
+    }
+    if form.use_remote && form.remote.trim().is_empty() {
+        form.remote = format!("git@github.com:{repo}.git");
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct ProjectForm {
     pub original: Option<String>,
@@ -18,6 +34,8 @@ pub struct ProjectForm {
     pub setup: String,
     pub domains: String,
     pub error: Option<String>,
+    /// Search text in the GitHub repo picker (UI only).
+    pub repo_search: String,
 }
 
 impl KiwiApp {
@@ -35,6 +53,7 @@ impl KiwiApp {
                 setup: p.setup.unwrap_or_default(),
                 domains: p.allowed_domains.join("\n"),
                 error: None,
+                repo_search: String::new(),
             },
             _ => ProjectForm { base: "main".into(), ..Default::default() },
         });
@@ -109,6 +128,25 @@ impl KiwiApp {
         }
     }
 
+    /// The repos the GitHub connector can see, as `(value, label)`, fetched
+    /// once and cached. `None` while loading; an error when there's no GitHub
+    /// connector or it can't list them.
+    fn github_repos(&mut self) -> Option<Result<Vec<(String, String)>, String>> {
+        let env = self.env.clone()?;
+        let key = ("github".to_string(), "repo".to_string());
+        if !self.choices.contains_key(&key) {
+            let Some(c) = env.registry.get("github").cloned() else {
+                return Some(Err("the GitHub connector isn't installed".into()));
+            };
+            self.choices.insert(key.clone(), None);
+            self.spawn(move || {
+                let r = env.cfg.connector_config("github").and_then(|cfg| c.choices("repo", cfg)).map_err(|e| format!("{e:#}"));
+                Msg::Choices("github".into(), "repo".into(), r)
+            });
+        }
+        self.choices.get(&key).cloned().flatten().map(|r| r.map(|v| v.into_iter().map(|c| (c.value, c.label)).collect()))
+    }
+
     fn project_form_ui(&mut self, ui: &mut Ui, env: &kiwi_runner::Env) {
         let mut form = self.project_form.take().unwrap();
         let mut action = None;
@@ -130,6 +168,7 @@ impl KiwiApp {
             ui.colored_label(ERR, e);
         }
 
+        let repos = self.github_repos();
         settings_section(ui, "Project", |ui| {
             settings_row(ui, true, "Name", Some("Letters, digits, - and _."), |ui| {
                 ui.add_enabled(form.original.is_none(), TextEdit::singleline(&mut form.name).hint_text("webshop").desired_width(260.0));
@@ -158,7 +197,18 @@ impl KiwiApp {
                 ui.add(TextEdit::singleline(&mut form.base).hint_text("main").desired_width(160.0));
             });
             settings_row(ui, false, "GitHub repo", Some("owner/name. Routes GitHub items to this project and is used for pull requests."), |ui| {
-                ui.add(TextEdit::singleline(&mut form.repo).hint_text("me/webshop").desired_width(260.0));
+                match &repos {
+                    Some(Err(e)) => {
+                        ui.add(TextEdit::singleline(&mut form.repo).hint_text("me/webshop").desired_width(260.0));
+                        ui.colored_label(ERR, RichText::new("couldn't load repos").small()).on_hover_text(e);
+                    }
+                    _ => {
+                        let opts = repos.as_ref().and_then(|r| r.as_ref().ok()).map(|v| v.as_slice());
+                        if widgets::search_select(ui, "project-repo", &mut form.repo, opts, &mut form.repo_search, "Search your GitHub repos…", 300.0) {
+                            fill_from_repo(&mut form);
+                        }
+                    }
+                }
             });
         });
 
