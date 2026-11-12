@@ -147,6 +147,8 @@ mod tests {
             assert!(gh.skill_dir(s).join("SKILL.md").exists());
         }
         assert!(gh.mcp_file().is_some());
+        assert!(!gh.manifest.presets.is_empty());
+        assert!(!reg.require("todoist").unwrap().manifest.presets.is_empty());
     }
 
     #[test]

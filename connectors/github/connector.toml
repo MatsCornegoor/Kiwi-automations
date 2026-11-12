@@ -164,5 +164,43 @@ label = "Draft"
 kind = "bool"
 default = true
 
+
+# Ready-made actions, offered as switches in the app's automation editor.
+[[presets]]
+label = "Label it in-progress"
+when = "start"
+action = "label"
+args = { labels = ["in-progress"] }
+
+[[presets]]
+label = "Comment the pull request link"
+when = "success"
+action = "comment"
+args = { body = "Kiwi opened a pull request: {{ run.pr_url }}" }
+
+[[presets]]
+label = "Comment Claude's result"
+when = "success"
+action = "comment"
+args = { body = "{{ run.result }}" }
+
+[[presets]]
+label = "Remove the in-progress label"
+when = "success"
+action = "label"
+args = { remove = ["in-progress"] }
+
+[[presets]]
+label = "Comment what went wrong"
+when = "failure"
+action = "comment"
+args = { body = "Kiwi couldn't finish this: {{ run.result or run.status }}" }
+
+[[presets]]
+label = "Label it needs-human"
+when = "failure"
+action = "label"
+args = { labels = ["needs-human"] }
+
 [network]
 allowed_domains = ["github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com"]

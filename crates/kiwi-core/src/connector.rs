@@ -48,6 +48,10 @@ pub struct Manifest {
     /// Details per action (`[actions.<name>]`): its args.
     #[serde(default)]
     pub actions: BTreeMap<String, ActionInfo>,
+    /// Ready-made actions (`[[presets]]`) the app offers as switches, e.g.
+    /// "comment the pull request link when the run succeeds".
+    #[serde(default)]
+    pub presets: Vec<Preset>,
     /// Seconds before a call is killed.
     #[serde(default = "default_timeout")]
     pub timeout: u64,
@@ -145,6 +149,24 @@ pub struct Field {
     #[serde(default)]
     pub depends_on: Vec<String>,
 }
+
+/// A ready-made action: one of the connector's actions with fixed args, for
+/// one moment of a run. Turning it on adds `<id>.<action>: <args>` to that
+/// list in the automation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Preset {
+    pub label: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// `start`, `success` or `failure`.
+    pub when: String,
+    pub action: String,
+    #[serde(default)]
+    pub args: Value,
+}
+
+pub const PRESET_WHEN: &[&str] = &["start", "success", "failure"];
 
 pub const FIELD_KINDS: &[&str] = &["text", "textarea", "number", "bool", "select", "multi"];
 
@@ -331,6 +353,14 @@ impl Connector {
         for (place, f) in all_fields {
             if !FIELD_KINDS.contains(&f.kind.as_str()) {
                 bail!("[{place}] field `{}` has kind `{}`; use one of {}", f.key, f.kind, FIELD_KINDS.join(", "));
+            }
+        }
+        for p in &manifest.presets {
+            if !PRESET_WHEN.contains(&p.when.as_str()) {
+                bail!("[[presets]] `{}` has when = `{}`; use one of {}", p.label, p.when, PRESET_WHEN.join(", "));
+            }
+            if !manifest.provides.actions.contains(&p.action) {
+                bail!("[[presets]] `{}` uses action `{}`, which isn't in provides.actions", p.label, p.action);
             }
         }
         if sdk > PROTOCOL_VERSION {

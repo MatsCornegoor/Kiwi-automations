@@ -135,6 +135,14 @@ key = "team_id"
 label = "Linear team"
 choices = true
 
+# Ready-made actions the app offers as switches in an automation that uses this
+# connector as its trigger. when: start | success | failure.
+[[presets]]
+label = "Comment the pull request link"
+when = "success"
+action = "comment"
+args = { body = "Opened a pull request: {{ run.pr_url }}" }
+
 [network]
 # Domains Claude may reach during runs that `use` this connector (sandbox allowlist).
 allowed_domains = ["api.example.com"]

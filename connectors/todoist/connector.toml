@@ -88,3 +88,39 @@ label = "Title"
 key = "description"
 label = "Description"
 kind = "textarea"
+
+# Ready-made actions, offered as switches in the app's automation editor.
+[[presets]]
+label = "Label it in-progress"
+when = "start"
+action = "label"
+args = { add = ["in-progress"] }
+
+[[presets]]
+label = "Comment the pull request link"
+when = "success"
+action = "comment"
+args = { content = "Kiwi opened a pull request: {{ run.pr_url }}" }
+
+[[presets]]
+label = "Comment Claude's result"
+when = "success"
+action = "comment"
+args = { content = "{{ run.result }}" }
+
+[[presets]]
+label = "Complete the task"
+when = "success"
+action = "close"
+
+[[presets]]
+label = "Comment what went wrong"
+when = "failure"
+action = "comment"
+args = { content = "Kiwi couldn't finish this: {{ run.result or run.status }}" }
+
+[[presets]]
+label = "Label it needs-human"
+when = "failure"
+action = "label"
+args = { add = ["needs-human"] }

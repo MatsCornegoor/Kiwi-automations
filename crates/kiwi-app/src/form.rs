@@ -171,7 +171,7 @@ fn parse_schedule(s: &str) -> (ScheduleMode, String, usize, String) {
     }
 }
 
-fn action_rows(list: &[BTreeMap<String, Value>]) -> Vec<ActionRow> {
+pub fn action_rows(list: &[BTreeMap<String, Value>]) -> Vec<ActionRow> {
     list.iter()
         .filter_map(|m| m.iter().next())
         .map(|(k, v)| match v {
@@ -187,6 +187,23 @@ fn action_rows(list: &[BTreeMap<String, Value>]) -> Vec<ActionRow> {
         .collect()
 }
 
+/// The args a row stands for: its filled fields, or its raw text / JSON.
+pub fn row_args(r: &ActionRow) -> Result<Value> {
+    let filled: Vec<&QueryRow> = r.fields.iter().filter(|f| !f.key.trim().is_empty() && !f.value.trim().is_empty()).collect();
+    if !filled.is_empty() {
+        return Ok(Value::Object(filled.iter().map(|f| (f.key.trim().to_string(), parse_value(f.value.trim()))).collect()));
+    }
+    let args = r.args.trim();
+    // `{{ … }}` is a template string; a JSON object can never start with `{{`.
+    Ok(if args.starts_with('{') && !args.starts_with("{{") {
+        serde_json::from_str(args).map_err(|e| anyhow::anyhow!("arguments for `{}` are not valid JSON: {e}", r.target.trim()))?
+    } else if args.is_empty() {
+        Value::Object(Default::default())
+    } else {
+        Value::String(args.to_string())
+    })
+}
+
 fn action_list(rows: &[ActionRow]) -> Result<Vec<BTreeMap<String, Value>>> {
     let mut out = vec![];
     for r in rows {
@@ -197,22 +214,7 @@ fn action_list(rows: &[ActionRow]) -> Result<Vec<BTreeMap<String, Value>>> {
         if !target.contains('.') {
             bail!("action `{target}` must look like `connector.action`");
         }
-        let filled: Vec<&QueryRow> = r.fields.iter().filter(|f| !f.key.trim().is_empty() && !f.value.trim().is_empty()).collect();
-        if !filled.is_empty() {
-            let map: serde_json::Map<String, Value> = filled.iter().map(|f| (f.key.trim().to_string(), parse_value(f.value.trim()))).collect();
-            out.push([(target.to_string(), Value::Object(map))].into_iter().collect());
-            continue;
-        }
-        let args = r.args.trim();
-        // `{{ … }}` is a template string; a JSON object can never start with `{{`.
-        let v = if args.starts_with('{') && !args.starts_with("{{") {
-            serde_json::from_str(args).map_err(|e| anyhow::anyhow!("arguments for `{target}` are not valid JSON: {e}"))?
-        } else if args.is_empty() {
-            Value::Object(Default::default())
-        } else {
-            Value::String(args.to_string())
-        };
-        out.push([(target.to_string(), v)].into_iter().collect());
+        out.push([(target.to_string(), row_args(r)?)].into_iter().collect());
     }
     Ok(out)
 }
