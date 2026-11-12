@@ -91,6 +91,128 @@ EOF
   echo "created dev instance in $DEV"
 fi
 
+# Keep the dev instance's built-in connectors in step with this checkout
+# (kiwi.toml and automations are left alone).
+"$BIN/kiwi" init --force >/dev/null
+
+# Example automations that use the connectors' action presets. Written when
+# missing, so existing dev instances get them too; all disabled.
+example() {
+  local f="$KIWI_CONFIG_DIR/automations/$1.md"
+  if [[ -f "$f" ]]; then cat >/dev/null; else cat > "$f"; echo "added example $1"; fi
+}
+
+example example-issue-to-pr <<'EOF'
+---
+description: Example — fix GitHub issues labelled kiwi and open a draft pull request
+trigger:
+  source: github.issues
+  query:
+    labels: [kiwi]
+    limit: 10
+  poll: every 15m
+  backfill: false
+projects: [demo]
+claude:
+  model: haiku
+  max_budget_usd: 1.0
+pull_request:
+  draft: true
+no_changes: fail
+on_start:
+- github.label:
+    labels: [in-progress]
+on_success:
+- github.comment:
+    body: 'Kiwi opened a pull request: {{ run.pr_url }}'
+- github.label:
+    remove: [in-progress]
+on_failure:
+- github.comment:
+    body: 'Kiwi couldn''t finish this: {{ run.result or run.status }}'
+- github.label:
+    labels: [needs-human]
+cleanup: keep-if-changed
+enabled: false
+---
+Fix this GitHub issue and commit the result. A pull request is opened from your commits.
+
+**Issue:** {{ item.title }} ({{ item.url }})
+
+{{ item.body }}
+EOF
+
+example example-todoist-to-pr <<'EOF'
+---
+description: Example — turn Todoist tasks labelled kiwi into a draft pull request
+trigger:
+  source: todoist.tasks
+  query:
+    label: kiwi
+    limit: 10
+  poll: every 30m
+  backfill: false
+projects: [demo]
+claude:
+  model: haiku
+  max_budget_usd: 1.0
+pull_request:
+  draft: true
+no_changes: fail
+on_start:
+- todoist.label:
+    add: [in-progress]
+on_success:
+- todoist.comment:
+    content: 'Kiwi opened a pull request: {{ run.pr_url }}'
+- todoist.close: {}
+on_failure:
+- todoist.comment:
+    content: 'Kiwi couldn''t finish this: {{ run.result or run.status }}'
+- todoist.label:
+    add: [needs-human]
+cleanup: keep-if-changed
+enabled: false
+---
+Do this Todoist task in this repository and commit the result.
+
+**Task:** {{ item.title }}
+
+{{ item.body }}
+EOF
+
+example example-pr-review <<'EOF'
+---
+description: Example — Claude reviews new pull requests and posts the review itself (GitHub tools on)
+trigger:
+  source: github.prs
+  query:
+    extra: draft:false
+    limit: 10
+  poll: every 15m
+  backfill: false
+retrigger: on-change
+projects: [demo]
+uses:
+- github
+claude:
+  model: haiku
+  max_budget_usd: 1.0
+  allowed_tools: [Read, Glob, Grep, "Bash(git diff:*)", "Bash(git log:*)", "Bash(git checkout:*)"]
+no_changes: succeed
+on_failure:
+- github.comment:
+    body: 'Kiwi couldn''t finish this: {{ run.result or run.status }}'
+cleanup: delete
+enabled: false
+---
+Review pull request #{{ item.number }} in `{{ item.repo }}`: {{ item.title }}.
+
+Switch to the branch with `git checkout --detach origin/{{ item.head }}` and read the diff against `origin/{{ item.base }}`.
+
+When you are done, post your review as **one** comment on the PR with the GitHub tool `add_issue_comment`. Post nothing else on GitHub.
+EOF
+
 # Fake claude: a scripted, streamed session (no API calls, no cost).
 if [[ $FAKE == 1 ]]; then
   cat > "$DEV/fake-claude" <<'EOF'

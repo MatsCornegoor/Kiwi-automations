@@ -178,8 +178,8 @@ impl KiwiApp {
     }
 
     /// Inputs for declared fields, stored as `key = value` rows (lists as JSON
-    /// arrays). `compact` lays them out as label + input, for inside actions.
-    fn fields_editor(&mut self, ui: &mut Ui, salt: &str, c: &Connector, context: &str, fields: &[Field], rows: &mut Vec<QueryRow>, compact: bool) {
+    /// arrays).
+    fn fields_editor(&mut self, ui: &mut Ui, salt: &str, c: &Connector, context: &str, fields: &[Field], rows: &mut Vec<QueryRow>) {
         for f in fields {
             if !rows.iter().any(|r| r.key == f.key) {
                 rows.push(QueryRow { key: f.key.clone(), value: String::new() });
@@ -194,24 +194,9 @@ impl KiwiApp {
             let idx = rows.iter().position(|r| r.key == f.key).expect("row added above");
             let value = &mut rows[idx].value;
             let id = egui::Id::unique((salt, context, &f.key));
-            let mut control = |ui: &mut Ui| field_input(ui, id, f, value, options.as_ref());
+            let control = |ui: &mut Ui| field_input(ui, id, f, value, options.as_ref());
             let title = format!("{}{}", f.label(), if f.required { " *" } else { "" });
-            if compact {
-                ui.horizontal(|ui| {
-                    ui.add_sized([150.0, 20.0], egui::Label::new(RichText::new(&title).weak()).truncate());
-                    control(ui);
-                });
-                // Action text can use the run's variables.
-                if matches!(f.kind.as_str(), "text" | "textarea") {
-                    ui.horizontal(|ui| {
-                        ui.add_space(150.0 + ui.spacing().item_spacing.x);
-                        variable_menu(ui, &mut rows[idx].value);
-                    });
-                }
-                if let Some(h) = &f.help {
-                    ui.weak(RichText::new(h).small());
-                }
-            } else if f.kind == "textarea" {
+            if f.kind == "textarea" {
                 settings_block(ui, false, &title, f.help.as_deref(), control);
             } else {
                 settings_row(ui, false, &title, f.help.as_deref(), control);
@@ -219,134 +204,82 @@ impl KiwiApp {
         }
     }
 
-    /// One list of actions (on_start / on_success / on_failure). The trigger's
-    /// connector presets for this moment show as switches; other actions are
-    /// "custom" and edited in full.
+    /// One list of actions (on_start / on_success / on_failure), picked from
+    /// the trigger connector's presets for this moment. Actions in the file
+    /// that match no preset are listed so they can be removed.
     #[allow(clippy::too_many_arguments)]
-    fn actions_editor(&mut self, ui: &mut Ui, salt: &str, first: bool, title: &str, desc: &str, when: &str, rows: &mut Vec<ActionRow>, registry: &Registry, trigger_cid: Option<&str>) {
+    fn actions_editor(&mut self, ui: &mut Ui, first: bool, title: &str, desc: &str, when: &str, rows: &mut Vec<ActionRow>, registry: &Registry, trigger_cid: Option<&str>) {
         let trigger = trigger_cid.and_then(|id| registry.get(id)).cloned();
-        // Actions of the trigger's connector (they act on its item), or of all
-        // connectors without one. Targets already in use stay pickable.
-        let mut targets: Vec<(String, String)> = registry
-            .connectors
-            .iter()
-            .filter(|c| trigger.as_ref().is_none_or(|t| t.id() == c.id()))
-            .flat_map(|c| {
-                c.manifest.provides.actions.iter().map(move |a| {
-                    let label = c.manifest.actions.get(a).and_then(|i| i.label.clone()).map(|l| format!("{} · {l}", c.id())).unwrap_or_else(|| format!("{}.{a}", c.id()));
-                    (format!("{}.{a}", c.id()), label)
-                })
-            })
-            .collect();
-        for r in rows.iter() {
-            if !r.target.is_empty() && !targets.iter().any(|(t, _)| t == &r.target) {
-                targets.push((r.target.clone(), r.target.clone()));
-            }
-        }
+        let presets: Vec<Preset> = trigger.as_ref().map(|c| c.manifest.presets.iter().filter(|p| p.when == when).cloned().collect()).unwrap_or_default();
 
         // Which row, if any, each preset stands for.
-        let presets: Vec<Preset> = trigger.as_ref().map(|c| c.manifest.presets.iter().filter(|p| p.when == when).cloned().collect()).unwrap_or_default();
         let mut claimed: Vec<Option<usize>> = vec![];
-        for p in &presets {
-            let c = trigger.as_ref().expect("presets come from the trigger");
-            let target = format!("{}.{}", c.id(), p.action);
-            let text_arg = c.manifest.actions.get(&p.action).and_then(|a| a.text_arg.as_deref());
-            let want = normalize_args(p.args.clone(), text_arg);
-            let hit = rows.iter().enumerate().position(|(i, r)| {
-                !claimed.contains(&Some(i)) && r.target == target && crate::form::row_args(r).ok().map(|v| normalize_args(v, text_arg)) == Some(want.clone())
-            });
-            claimed.push(hit);
+        if let Some(c) = &trigger {
+            for p in &presets {
+                let target = format!("{}.{}", c.id(), p.action);
+                let text_arg = c.manifest.actions.get(&p.action).and_then(|a| a.text_arg.as_deref());
+                let want = normalize_args(p.args.clone(), text_arg);
+                let hit = rows.iter().enumerate().position(|(i, r)| {
+                    !claimed.contains(&Some(i)) && r.target == target && crate::form::row_args(r).ok().map(|v| normalize_args(v, text_arg)) == Some(want.clone())
+                });
+                claimed.push(hit);
+            }
         }
 
         settings_block(ui, first, title, Some(desc), |ui| {
-            let mut toggled: Option<(usize, bool)> = None;
-            for (pi, p) in presets.iter().enumerate() {
-                let mut on = claimed[pi].is_some();
-                ui.horizontal(|ui| {
-                    if widgets::toggle(ui, &mut on).changed() {
-                        toggled = Some((pi, on));
-                    }
-                    ui.label(&p.label);
-                    if let Some(d) = &p.description {
-                        ui.weak(RichText::new(d).small());
-                    }
-                });
-                ui.add_space(4.0);
-            }
-            if !presets.is_empty() {
-                ui.add_space(4.0);
-            }
-
+            let p = widgets::pal(ui);
             let mut remove = None;
-            for (i, row) in rows.iter_mut().enumerate() {
-                if claimed.contains(&Some(i)) {
-                    continue;
-                }
-                egui::Frame::new()
-                    .stroke(egui::Stroke::new(1.0, widgets::pal(ui).border))
-                    .corner_radius(8)
-                    .inner_margin(egui::Margin::same(10))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let shown = targets.iter().find(|(t, _)| t == &row.target).map(|(_, l)| l.clone()).unwrap_or_else(|| "Choose an action…".into());
-                            ComboBox::from_id_salt((salt, "target", i)).selected_text(shown).width(300.0).show_ui(ui, |ui| {
-                                for (t, l) in &targets {
-                                    ui.selectable_value(&mut row.target, t.clone(), l);
+            for (i, row) in rows.iter().enumerate() {
+                let preset = claimed.iter().position(|c| *c == Some(i)).map(|pi| &presets[pi]);
+                egui::Frame::new().stroke(egui::Stroke::new(1.0, p.border)).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            match preset {
+                                Some(pr) => {
+                                    ui.label(&pr.label);
+                                    if let Some(text) = preset_preview(pr, trigger.as_ref()) {
+                                        ui.label(RichText::new(text).small().monospace().color(p.muted_fg));
+                                    }
                                 }
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("×").on_hover_text("Remove").clicked() {
-                                    remove = Some(i);
+                                None => {
+                                    ui.label(&row.target);
+                                    ui.label(RichText::new("Set in the automation file").small().color(p.muted_fg));
                                 }
-                            });
+                            }
                         });
-                        let (cid, action) = row.target.split_once('.').unwrap_or(("", ""));
-                        let declared = registry.get(cid).map(|c| (c.clone(), c.fields(&format!("action.{action}")).to_vec(), c.manifest.actions.get(action).and_then(|a| a.text_arg.clone())));
-                        match declared {
-                            Some((c, fields, text_arg)) if !fields.is_empty() => {
-                                // A plain-text argument means the action's text field
-                                // (`{{ … }}` is a template, not a JSON object).
-                                let a = row.args.trim_start();
-                                if let Some(k) = text_arg.filter(|_| !a.is_empty() && (!a.starts_with('{') || a.starts_with("{{"))) {
-                                    row.fields.retain(|f| f.key != k);
-                                    row.fields.push(QueryRow { key: k, value: std::mem::take(&mut row.args) });
-                                }
-                                ui.add_space(4.0);
-                                self.fields_editor(ui, &format!("{salt}-{i}"), &c, &format!("action.{action}"), &fields, &mut row.fields, true);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("×").on_hover_text("Remove").clicked() {
+                                remove = Some(i);
                             }
-                            // No declared fields: arguments, if any, live in the automation file.
-                            _ if !row.args.trim().is_empty() => {
-                                ui.add_space(4.0);
-                                ui.weak(RichText::new("Arguments are set in the automation file.").small());
-                            }
-                            _ => {}
-                        }
+                        });
                     });
+                });
                 ui.add_space(6.0);
             }
-
-            if let Some((pi, on)) = toggled {
-                if on {
-                    let c = trigger.as_ref().expect("presets come from the trigger");
-                    let p = &presets[pi];
-                    let map = [(format!("{}.{}", c.id(), p.action), p.args.clone())].into_iter().collect();
-                    rows.extend(crate::form::action_rows(&[map]));
-                } else if let Some(i) = claimed[pi] {
-                    rows.remove(i);
-                }
-            } else if let Some(i) = remove {
+            if let Some(i) = remove {
                 rows.remove(i);
             }
-            ui.horizontal_wrapped(|ui| {
-                let label = if presets.is_empty() { "+ Add action" } else { "+ Custom action" };
-                if ui.button(label).clicked() {
-                    // With one connector to pick from, start on its first action.
-                    let only = targets.iter().map(|(t, _)| t.split('.').next().unwrap_or("")).collect::<std::collections::BTreeSet<_>>();
-                    let target = if only.len() == 1 { targets.first().map(|(t, _)| t.clone()).unwrap_or_default() } else { String::new() };
-                    rows.push(ActionRow { target, ..Default::default() });
+
+            let available: Vec<&Preset> = presets.iter().enumerate().filter(|(pi, _)| claimed[*pi].is_none()).map(|(_, pr)| pr).collect();
+            if trigger.is_none() {
+                ui.label(RichText::new("Actions act on the item that started the run, so they need a connector trigger.").small().color(p.muted_fg));
+            } else if presets.is_empty() {
+                ui.label(RichText::new("This connector has no actions for this moment.").small().color(p.muted_fg));
+            } else if !available.is_empty() {
+                let mut add = None;
+                ComboBox::from_id_salt(("add-action", when)).selected_text("+ Add action").width(300.0).show_ui(ui, |ui| {
+                    for pr in &available {
+                        if ui.selectable_label(false, &pr.label).clicked() {
+                            add = Some((*pr).clone());
+                        }
+                    }
+                });
+                if let (Some(pr), Some(c)) = (add, &trigger) {
+                    let map = [(format!("{}.{}", c.id(), pr.action), pr.args.clone())].into_iter().collect();
+                    rows.extend(crate::form::action_rows(&[map]));
                 }
-            });
+            }
         });
     }
 
@@ -590,7 +523,7 @@ impl KiwiApp {
                     let declared = registry.get(cid).map(|c| (c.clone(), c.fields(&format!("source.{source_name}")).to_vec()));
                     let declared_keys: Vec<String> = declared.as_ref().map(|(_, f)| f.iter().map(|f| f.key.clone()).collect()).unwrap_or_default();
                     if let Some((c, fields)) = declared.as_ref().filter(|(_, f)| !f.is_empty()) {
-                        self.fields_editor(ui, "query", c, &format!("source.{source_name}"), fields, &mut form.query, false);
+                        self.fields_editor(ui, "query", c, &format!("source.{source_name}"), fields, &mut form.query);
                     }
                     let (title, desc) = if declared_keys.is_empty() {
                         ("Filter", "Passed to the connector, e.g. label = claude, repo = me/web.")
@@ -788,9 +721,9 @@ impl KiwiApp {
         settings_section(ui, "Actions", |ui| {
             let trigger_cid = (form.trigger == TriggerKind::Source).then(|| form.source.split('.').next().unwrap_or("").to_string());
             let tc = trigger_cid.as_deref();
-            self.actions_editor(ui, "on_start", true, "When it starts", "After the precheck, before Claude starts, e.g. mark the task as in progress.", "start", &mut form.on_start, &registry, tc);
-            self.actions_editor(ui, "on_success", false, "When it succeeds", "Steps only Kiwi can take after Claude finishes, e.g. comment the pull request link. To have Claude post its own result, ask for it in the prompt and turn on the connector's tools.", "success", &mut form.on_success, &registry, tc);
-            self.actions_editor(ui, "on_failure", false, "When it fails", "After the last attempt.", "failure", &mut form.on_failure, &registry, tc);
+            self.actions_editor(ui, true, "When it starts", "After the precheck, before Claude starts, e.g. mark the task as in progress.", "start", &mut form.on_start, &registry, tc);
+            self.actions_editor(ui, false, "When it succeeds", "Steps only Kiwi can take after Claude finishes, e.g. comment the pull request link. To have Claude post its own result, ask for it in the prompt and turn on the connector's tools.", "success", &mut form.on_success, &registry, tc);
+            self.actions_editor(ui, false, "When it fails", "After the last attempt.", "failure", &mut form.on_failure, &registry, tc);
         });
 
         // Prompt.
@@ -1031,35 +964,11 @@ fn normalize_args(v: serde_json::Value, text_arg: Option<&str>) -> serde_json::V
     }
 }
 
-/// Variables action text can use, as (template, description).
-const VARIABLES: &[(&str, &str)] = &[
-    ("run.result", "Claude's final message"),
-    ("run.pr_url", "Pull request link"),
-    ("run.status", "How the run ended"),
-    ("run.branch", "The run's branch"),
-    ("run.changed_files | join(', ')", "Changed files"),
-    ("run.diff_stat", "Diff summary"),
-    ("run.cost_usd", "Cost in dollars"),
-    ("item.title", "The item's title"),
-    ("item.url", "The item's link"),
-    ("project.name", "Project name"),
-    ("automation.name", "Automation name"),
-];
-
-/// "Insert variable" menu that appends `{{ … }}` to a text value.
-fn variable_menu(ui: &mut Ui, value: &mut String) {
-    ui.menu_button(RichText::new("{ } Insert variable").small(), |ui| {
-        for (var, desc) in VARIABLES {
-            let r = ui.add(egui::Button::new(RichText::new(*desc)).right_text(RichText::new(format!("{{{{ {var} }}}}")).monospace().small().weak()));
-            if r.clicked() {
-                if !value.is_empty() && !value.ends_with([' ', '\n']) {
-                    value.push(' ');
-                }
-                value.push_str(&format!("{{{{ {var} }}}}"));
-                ui.close();
-            }
-        }
-        ui.separator();
-        ui.weak(RichText::new("Earlier actions' results: {{ actions.<connector>.<action>.… }}").small());
-    });
+/// The text a preset posts, if it has one (its action's text field).
+fn preset_preview(p: &Preset, c: Option<&Connector>) -> Option<String> {
+    let key = c?.manifest.actions.get(&p.action)?.text_arg.as_deref()?;
+    match &p.args {
+        serde_json::Value::String(s) => Some(s.clone()),
+        v => v.get(key).and_then(|t| t.as_str()).map(String::from),
+    }
 }
