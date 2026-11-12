@@ -116,6 +116,8 @@ pub struct AutomationForm {
     pub route_otherwise: Option<String>,
 
     pub uses: Vec<String>,
+    /// Search text in the connector tools picker (UI only).
+    pub uses_search: String,
     pub skill: String,
 
     pub model: String,
@@ -297,6 +299,7 @@ impl AutomationForm {
                 _ => None,
             },
             uses: m.uses.clone(),
+            uses_search: String::new(),
             skill: m.skill.clone().unwrap_or_default(),
             model: c.model.clone().unwrap_or_default(),
             custom_model: c.model.as_deref().is_some_and(|m| !MODEL_PRESETS.contains(&m)),

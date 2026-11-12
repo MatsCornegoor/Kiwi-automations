@@ -260,9 +260,10 @@ impl KiwiApp {
                                 ui.add_space(4.0);
                                 self.fields_editor(ui, &format!("{salt}-{i}"), &c, &format!("action.{action}"), &fields, &mut row.fields, true);
                             }
+                            // No declared fields: arguments, if any, live in the automation file.
                             _ if !row.target.is_empty() => {
                                 ui.add_space(4.0);
-                                ui.add(TextEdit::multiline(&mut row.args).hint_text("Arguments: text, or JSON like {\"key\": \"value\"}").desired_rows(2).desired_width(f32::INFINITY));
+                                ui.weak(RichText::new(if row.args.trim().is_empty() { "No settings." } else { "Arguments are set in the automation file." }).small());
                             }
                             _ => {}
                         }
@@ -649,6 +650,24 @@ impl KiwiApp {
             settings_row(ui, false, "Session", Some("Continue resumes the previous session in the same worktree."), |ui| {
                 widgets::segmented(ui, &mut form.session, &[(SessionMode::Fresh, "Fresh each run"), (SessionMode::Reuse, "Continue previous")]);
             });
+            // Connectors that ship an MCP server, plus any already listed.
+            let mut tool_options: Vec<String> = registry.connectors.iter().filter(|c| c.mcp_file().is_some()).map(|c| c.id().to_string()).collect();
+            for u in &form.uses {
+                if !tool_options.contains(u) {
+                    tool_options.push(u.clone());
+                }
+            }
+            if !tool_options.is_empty() {
+                settings_block(
+                    ui,
+                    false,
+                    "Connector tools",
+                    Some("Let Claude use a connector's tools, e.g. GitHub to post its review on the pull request itself. Pushing and merging stay blocked."),
+                    |ui| {
+                        widgets::multi_select(ui, "uses", &mut form.uses, &tool_options, &mut form.uses_search, "None");
+                    },
+                );
+            }
             settings_row(ui, false, "Custom tool allowlist", Some("Replace the default tools Claude may use."), |ui| {
                 widgets::toggle(ui, &mut form.custom_tools);
             });
@@ -697,7 +716,7 @@ impl KiwiApp {
             ui.weak(RichText::new("Text can use {{ run.result }}, {{ run.pr_url }}, {{ run.changed_files }}, and the results of earlier actions as {{ actions.<connector>.<action>.… }}.").small());
             ui.add_space(4.0);
             self.actions_editor(ui, "on_start", true, "When it starts", "After the precheck, before Claude starts, e.g. mark the task as in progress.", &mut form.on_start, &registry);
-            self.actions_editor(ui, "on_success", false, "When it succeeds", "E.g. comment the result or the pull request link.", &mut form.on_success, &registry);
+            self.actions_editor(ui, "on_success", false, "When it succeeds", "Steps only Kiwi can take after Claude finishes, e.g. comment the pull request link. To have Claude post its own result, ask for it in the prompt and turn on the connector's tools.", &mut form.on_success, &registry);
             self.actions_editor(ui, "on_failure", false, "When it fails", "After the last attempt.", &mut form.on_failure, &registry);
         });
 
