@@ -151,7 +151,9 @@ impl KiwiApp {
             for (name, p) in &projects {
                 if let Some(r) = p.repo.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
                     if !out.iter().any(|o| o.value == r) {
-                        out.push(kiwi_connector_sdk::Choice::new(r, format!("{r} · {name}")));
+                        // Name the project only when it isn't the repo's own name.
+                        let same = r.rsplit('/').next().is_some_and(|n| n.eq_ignore_ascii_case(name));
+                        out.push(kiwi_connector_sdk::Choice::new(r, if same { r.to_string() } else { format!("{r} · {name}") }));
                     }
                 }
             }
@@ -196,7 +198,9 @@ impl KiwiApp {
             let id = egui::Id::unique((salt, context, &f.key));
             let control = |ui: &mut Ui| field_input(ui, id, f, value, options.as_ref());
             let title = format!("{}{}", f.label(), if f.required { " *" } else { "" });
-            if f.kind == "textarea" {
+            // Text areas and pickable lists get the full width under their title.
+            let wide = f.kind == "textarea" || (f.kind == "multi" && options.is_some());
+            if wide {
                 settings_block(ui, false, &title, f.help.as_deref(), control);
             } else {
                 settings_row(ui, false, &title, f.help.as_deref(), control);
@@ -871,35 +875,13 @@ fn field_input(ui: &mut Ui, id: egui::Id, f: &Field, value: &mut String, options
                     ui.weak("Nothing to choose from yet.");
                 }
                 Some(opts) => {
-                    // The add button, with the chosen values below it (right-aligned,
-                    // like the other controls in a settings row).
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                        let mut add = None;
-                        ComboBox::from_id_salt(id).selected_text("+ Add").width(180.0).show_ui(ui, |ui| {
-                            for o in opts.iter().filter(|o| !items.contains(&o.value)) {
-                                if ui.selectable_label(false, &o.label).clicked() {
-                                    add = Some(o.value.clone());
-                                }
-                            }
-                        });
-                        if let Some(v) = add {
-                            items.push(v);
-                        }
-                        if !items.is_empty() {
-                            ui.horizontal_wrapped(|ui| {
-                                let mut drop = None;
-                                for (i, it) in items.iter().enumerate() {
-                                    let label = opts.iter().find(|o| &o.value == it).map(|o| o.label.as_str()).unwrap_or(it);
-                                    if ui.small_button(format!("{label}  ×")).clicked() {
-                                        drop = Some(i);
-                                    }
-                                }
-                                if let Some(i) = drop {
-                                    items.remove(i);
-                                }
-                            });
-                        }
-                    });
+                    // Searchable multi-select; the search text lives in egui's memory.
+                    let pairs: Vec<(String, String)> = opts.iter().map(|o| (o.value.clone(), o.label.clone())).collect();
+                    let search_id = id.with("search");
+                    let mut search: String = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
+                    let placeholder = format!("Select {}…", f.label().to_lowercase());
+                    widgets::multi_select_labeled(ui, &format!("{id:?}"), &mut items, &pairs, &mut search, &placeholder);
+                    ui.data_mut(|d| d.insert_temp(search_id, search));
                 }
                 None => {
                     // Free text, comma separated; keep the raw text while typing.

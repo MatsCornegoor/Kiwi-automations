@@ -509,15 +509,23 @@ fn paint_chevron(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
 /// shadcn-style multi-select combobox: the field shows the selection as
 /// removable tags; clicking opens a popup with search and checkable options.
 /// Returns true when the selection changed.
-pub fn multi_select(
+pub fn multi_select(ui: &mut Ui, id_salt: &str, selected: &mut Vec<String>, options: &[String], search: &mut String, placeholder: &str) -> bool {
+    let pairs: Vec<(String, String)> = options.iter().map(|o| (o.clone(), o.clone())).collect();
+    multi_select_labeled(ui, id_salt, selected, &pairs, search, placeholder)
+}
+
+/// [`multi_select`] with options as `(value, label)`: `selected` holds values,
+/// the field and popup show labels.
+pub fn multi_select_labeled(
     ui: &mut Ui,
     id_salt: &str,
     selected: &mut Vec<String>,
-    options: &[String],
+    options: &[(String, String)],
     search: &mut String,
     placeholder: &str,
 ) -> bool {
     let p = pal(ui);
+    let label_of = |v: &str| options.iter().find(|(o, _)| o == v).map(|(_, l)| l.clone()).unwrap_or_else(|| v.to_string());
     let mut changed = false;
     let width = ui.available_width();
     let mut remove = None;
@@ -538,10 +546,18 @@ pub fn multi_select(
                         ui.label(RichText::new(placeholder).color(p.muted_fg));
                     }
                     for (i, s) in selected.iter().enumerate() {
+                        // Frames don't wrap on their own: measure the tag and
+                        // start a new line when it won't fit.
+                        let text = label_of(s);
+                        let fonts = |t: &str, color| ui.painter().layout_no_wrap(t.to_string(), egui::FontId::new(12.5, medium()), color);
+                        let tag_w = fonts(&text, p.fg).size().x + fonts("×", p.muted_fg).size().x + 5.0 + 12.0;
+                        if i > 0 && ui.cursor().min.x + tag_w > ui.max_rect().right() {
+                            ui.end_row();
+                        }
                         Frame::new().fill(p.muted).corner_radius(CornerRadius::same(4)).inner_margin(Margin { left: 7, right: 5, top: 1, bottom: 1 }).show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 5.0;
-                                ui.label(RichText::new(s).size(12.5).family(medium()).color(p.fg));
+                                ui.label(RichText::new(text).size(12.5).family(medium()).color(p.fg));
                                 let x = ui.add(egui::Label::new(RichText::new("×").color(p.muted_fg)).sense(egui::Sense::click()));
                                 if x.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Remove").clicked() {
                                     remove = Some(i);
@@ -575,14 +591,14 @@ pub fn multi_select(
                 .request_focus();
             ui.add_space(2.0);
             let q = search.trim().to_lowercase();
-            let matches: Vec<&String> = options.iter().filter(|o| q.is_empty() || o.to_lowercase().contains(&q)).collect();
+            let matches: Vec<&(String, String)> = options.iter().filter(|(v, l)| q.is_empty() || l.to_lowercase().contains(&q) || v.to_lowercase().contains(&q)).collect();
             if matches.is_empty() {
                 ui.add_space(6.0);
                 ui.vertical_centered(|ui| ui.label(RichText::new("No results.").color(p.muted_fg)));
                 ui.add_space(6.0);
             }
             egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                for o in matches {
+                for (o, label) in matches {
                     let is_sel = selected.contains(o);
                     let (row, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
                     if r.hovered() {
@@ -598,7 +614,7 @@ pub fn multi_select(
                     ui.painter().text(
                         egui::pos2(row.left() + 32.0, row.center().y),
                         egui::Align2::LEFT_CENTER,
-                        o,
+                        label,
                         egui::FontId::new(14.0, FontFamily::Proportional),
                         p.fg,
                     );
@@ -616,7 +632,7 @@ pub fn multi_select(
                 ui.separator();
                 ui.horizontal(|ui| {
                     if ui.small_button("Select all").clicked() {
-                        *selected = options.to_vec();
+                        *selected = options.iter().map(|(v, _)| v.clone()).collect();
                         changed = true;
                     }
                     if ui.small_button("Clear").clicked() {
