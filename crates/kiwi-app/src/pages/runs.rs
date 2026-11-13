@@ -330,7 +330,6 @@ impl KiwiApp {
                         .ok()
                         .and_then(|t| t.elapsed().ok());
                     ui.horizontal(|ui| {
-                        ui.spinner();
                         match idle {
                             Some(d) if d.as_secs() >= 120 => {
                                 ui.colored_label(WARN, format!("running… no output for {}m", d.as_secs() / 60));
