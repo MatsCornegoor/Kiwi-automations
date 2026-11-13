@@ -90,7 +90,7 @@ With a source, each item can go to its own project. Use `route` instead of `proj
 
 - No `trigger`: the automation only runs when started by hand (`automation_run`).
 - `schedule`: runs at those times, once per matching project.
-- `source` with `poll`: checks the connector at that interval and starts one run per new item (per project, or routed with `route`). Each item runs once unless `retrigger: on-change`.
+- `source` with `poll`: checks the connector at that interval and starts one run per new item (per project, or routed with `route`). Each item runs once unless `retrigger: on-change`. An item counts as done once a run for it succeeds or fails; if kiwi stops mid-run or the precheck fails, the next poll runs it again.
 
 ## Running
 

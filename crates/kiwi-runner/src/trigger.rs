@@ -78,17 +78,23 @@ pub fn collect(env: &Env, db: &Db, a: &Automation, opts: &CollectOpts) -> Result
             if !wanted && !baseline {
                 continue;
             }
-            let seen = db.offer_item(&a.name, &item.id, &item.rev)?;
+            if baseline {
+                db.mark_seen(&a.name, &item.id, &item.rev)?;
+            }
             if !wanted {
                 continue;
             }
+            // Items are marked seen when their run finishes (see
+            // `run::execute`), so one that is still queued or running isn't.
             let fire = opts.ignore_dedupe
                 || opts.item.is_some()
-                || match seen {
-                    Seen::New => !first_poll || a.meta.trigger.backfill,
-                    Seen::Changed => a.meta.retrigger == Retrigger::OnChange,
-                    Seen::Unchanged => false,
-                };
+                || (!baseline
+                    && !db.item_in_flight(&a.name, &item.id)?
+                    && match db.check_item(&a.name, &item.id, &item.rev)? {
+                        Seen::New => true,
+                        Seen::Changed => a.meta.retrigger == Retrigger::OnChange,
+                        Seen::Unchanged => false,
+                    });
             if fire {
                 out.push(Some(enrich(env, a, item)));
             }
@@ -131,12 +137,11 @@ pub fn collect(env: &Env, db: &Db, a: &Automation, opts: &CollectOpts) -> Result
     Ok(requests)
 }
 
-/// An item no route matched: keep it for later (it runs once a route covers
-/// it) and record one skipped run, so it shows up in the run history.
+/// An item no route matched: it isn't marked seen, so it runs once a route
+/// covers it. Record one skipped run, so it shows up in the run history.
 fn record_unrouted(db: &Db, a: &Automation, item: &Item, ctx: &serde_json::Value) -> Result<()> {
     use kiwi_core::automation::Route;
     use kiwi_core::db::{new_run_id, Run, RunStatus};
-    db.mark_unrouted(&a.name, &item.id)?;
     if db.latest_run_for_item(&a.name, &item.id)?.is_some_and(|r| r.status == RunStatus::Skipped && r.project == "-") {
         return Ok(()); // already recorded
     }
@@ -197,6 +202,14 @@ mod tests {
         reqs.iter().map(|r| r.item.as_ref().unwrap().id.clone()).collect()
     }
 
+    /// What a finished (succeeded or failed) run records for its item.
+    fn finish(db: &Db, reqs: &[RunRequest]) {
+        for r in reqs {
+            let i = r.item.as_ref().unwrap();
+            db.mark_seen(&r.automation.name, &i.id, &i.rev).unwrap();
+        }
+    }
+
     #[test]
     fn manual_run_before_the_first_poll_keeps_existing_items_out() {
         let (_d, env, a) = setup(false);
@@ -221,7 +234,9 @@ mod tests {
         };
         let poll = CollectOpts { trigger: "poll".into(), ..Default::default() };
         let a = routed("{ value: a, project: demo }");
-        assert_eq!(ids(&collect(&env, &db, &a, &poll).unwrap()), ["a"]);
+        let reqs = collect(&env, &db, &a, &poll).unwrap();
+        assert_eq!(ids(&reqs), ["a"]);
+        finish(&db, &reqs);
         let skipped = db.list_runs(&Default::default()).unwrap();
         assert_eq!(skipped.len(), 2, "b and c recorded as skipped");
         assert!(skipped[0].reason.as_deref().unwrap().contains("no project mapped for id"), "{:?}", skipped[0].reason);
@@ -264,8 +279,28 @@ mod tests {
         let (_d, env, a) = setup(true);
         let db = env.db().unwrap();
         let manual = CollectOpts { item: Some("b".into()), trigger: "manual".into(), ..Default::default() };
-        assert_eq!(ids(&collect(&env, &db, &a, &manual).unwrap()), ["b"]);
+        let reqs = collect(&env, &db, &a, &manual).unwrap();
+        assert_eq!(ids(&reqs), ["b"]);
+        finish(&db, &reqs);
         let poll = CollectOpts { trigger: "poll".into(), ..Default::default() };
+        assert_eq!(ids(&collect(&env, &db, &a, &poll).unwrap()), ["a", "c"]);
+    }
+
+    #[test]
+    fn items_run_again_until_their_run_finishes() {
+        let (_d, env, a) = setup(true);
+        let db = env.db().unwrap();
+        let poll = CollectOpts { trigger: "poll".into(), ..Default::default() };
+        let reqs = collect(&env, &db, &a, &poll).unwrap();
+        assert_eq!(ids(&reqs), ["a", "b", "c"]);
+        // `a` is still queued, `b` finished, `c` never started (e.g. kiwi stopped).
+        crate::run::prepare(&env, &reqs[0]).unwrap();
+        finish(&db, &reqs[1..2]);
+        // The cursor would hide the items; a crash drops it (fail_interrupted).
+        db.set_cursor(&a.name, "", None).unwrap();
+        assert_eq!(ids(&collect(&env, &db, &a, &poll).unwrap()), ["c"], "queued `a` isn't started twice");
+        // Once kiwi restarts, the interrupted `a` runs again too.
+        assert_eq!(db.fail_interrupted().unwrap(), 1);
         assert_eq!(ids(&collect(&env, &db, &a, &poll).unwrap()), ["a", "c"]);
     }
 }

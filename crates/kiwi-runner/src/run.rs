@@ -258,6 +258,17 @@ pub fn execute(env: &Env, req: &RunRequest, mut run: Run) -> Result<Run> {
     run.finished_at = Some(Local::now());
     db.update_run(&run)?;
     log.line(format!("finished: {}", run.status.as_str()));
+    if let Some(item) = &req.item {
+        // Only a run that got to the end marks its item seen. Anything else
+        // (a failed precheck, a crash) leaves it for the next poll; dropping
+        // the cursor makes that poll fetch it again.
+        let claude_finished = run.status == RunStatus::Skipped && run.session_id.is_some(); // no changes
+        if matches!(run.status, RunStatus::Succeeded | RunStatus::Failed) || claude_finished {
+            db.mark_seen(&req.automation.name, &item.id, &item.rev)?;
+        } else {
+            db.set_cursor(&req.automation.name, "", None)?;
+        }
+    }
     if env.cfg.notify && run.status != RunStatus::Skipped && run.retry_at.is_none() {
         notify::send(
             &format!("kiwi: {} {}", req.automation.name, run.status.as_str()),

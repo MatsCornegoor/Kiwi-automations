@@ -81,10 +81,10 @@ fn one() -> u32 {
     1
 }
 
-/// Outcome of offering an item to the dedupe table.
-/// Stored instead of a revision for items no route matched (see [`Db::mark_unrouted`]).
+/// Stored by older versions instead of a revision for items no route matched.
 const UNROUTED: &str = "\u{0}unrouted";
 
+/// Whether an item is new to an automation (see [`Db::check_item`]).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Seen {
     New,
@@ -214,9 +214,9 @@ impl Db {
 
     // ---- dedupe ---------------------------------------------------------
 
-    /// Record an item and report whether it is new or changed.
-    pub fn offer_item(&self, automation: &str, item_id: &str, rev: &str) -> Result<Seen> {
-        let now = ts(Local::now());
+    /// Whether an item is new or changed since a run for it last finished.
+    /// Read-only: an item only counts as seen once [`Db::mark_seen`] records it.
+    pub fn check_item(&self, automation: &str, item_id: &str, rev: &str) -> Result<Seen> {
         let prev: Option<String> = self
             .conn
             .query_row(
@@ -225,36 +225,32 @@ impl Db {
                 |r| r.get(0),
             )
             .optional()?;
-        match prev {
-            None => {
-                self.conn.execute(
-                    "INSERT INTO seen (automation, item_id, rev, first_seen, last_seen) VALUES (?1, ?2, ?3, ?4, ?4)",
-                    params![automation, item_id, rev, now],
-                )?;
-                Ok(Seen::New)
-            }
-            Some(old) => {
-                self.conn.execute(
-                    "UPDATE seen SET rev = ?3, last_seen = ?4 WHERE automation = ?1 AND item_id = ?2",
-                    params![automation, item_id, rev, now],
-                )?;
-                Ok(if old == UNROUTED {
-                    Seen::New
-                } else if old == rev {
-                    Seen::Unchanged
-                } else {
-                    Seen::Changed
-                })
-            }
-        }
+        Ok(match prev {
+            // UNROUTED: left by older versions for items no route matched.
+            None => Seen::New,
+            Some(old) if old == UNROUTED => Seen::New,
+            Some(old) if old == rev => Seen::Unchanged,
+            Some(_) => Seen::Changed,
+        })
     }
 
-    /// Mark a seen item as not routed to any project yet: it stays seen (the
-    /// first-poll baseline holds), but counts as new again next time, so it
-    /// runs once a route covers it.
-    pub fn mark_unrouted(&self, automation: &str, item_id: &str) -> Result<()> {
-        self.conn.execute("UPDATE seen SET rev = ?3 WHERE automation = ?1 AND item_id = ?2", params![automation, item_id, UNROUTED])?;
+    /// Record an item at this revision, so polls stop running it.
+    pub fn mark_seen(&self, automation: &str, item_id: &str, rev: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO seen (automation, item_id, rev, first_seen, last_seen) VALUES (?1, ?2, ?3, ?4, ?4)
+             ON CONFLICT(automation, item_id) DO UPDATE SET rev = excluded.rev, last_seen = excluded.last_seen",
+            params![automation, item_id, rev, ts(Local::now())],
+        )?;
         Ok(())
+    }
+
+    /// Whether a run for this item is queued or running.
+    pub fn item_in_flight(&self, automation: &str, item_id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM runs WHERE automation = ?1 AND item_id = ?2 AND status IN ('queued', 'running'))",
+            params![automation, item_id],
+            |r| r.get(0),
+        )?)
     }
 
     /// The connector's cursor from the last poll, if it was for `key` (the
@@ -496,7 +492,14 @@ impl Db {
     }
 
     /// Runs left in `running`/`queued` by a crash are marked failed on startup.
+    /// Their items were never marked seen, so they run again; the cursors of
+    /// their automations are dropped so the next poll fetches them again.
     pub fn fail_interrupted(&self) -> Result<usize> {
+        self.conn.execute(
+            "DELETE FROM cursors WHERE automation IN
+               (SELECT automation FROM runs WHERE status IN ('running', 'queued') AND item_id IS NOT NULL)",
+            [],
+        )?;
         Ok(self.conn.execute(
             "UPDATE runs SET status = 'failed', reason = 'interrupted (kiwi stopped during the run)', finished_at = ?1
              WHERE status IN ('running', 'queued')",
@@ -559,12 +562,16 @@ mod tests {
     #[test]
     fn dedupe() {
         let db = Db::open_in_memory().unwrap();
-        assert_eq!(db.offer_item("a", "x", "1").unwrap(), Seen::New);
-        assert_eq!(db.offer_item("a", "x", "1").unwrap(), Seen::Unchanged);
-        assert_eq!(db.offer_item("a", "x", "2").unwrap(), Seen::Changed);
-        assert_eq!(db.offer_item("b", "x", "2").unwrap(), Seen::New);
+        assert_eq!(db.check_item("a", "x", "1").unwrap(), Seen::New);
+        assert_eq!(db.check_item("a", "x", "1").unwrap(), Seen::New, "checking doesn't record");
+        db.mark_seen("a", "x", "1").unwrap();
+        assert_eq!(db.check_item("a", "x", "1").unwrap(), Seen::Unchanged);
+        assert_eq!(db.check_item("a", "x", "2").unwrap(), Seen::Changed);
+        assert_eq!(db.check_item("b", "x", "2").unwrap(), Seen::New);
+        db.mark_seen("a", "x", "2").unwrap();
+        assert_eq!(db.check_item("a", "x", "2").unwrap(), Seen::Unchanged);
         db.forget_item("a", "x").unwrap();
-        assert_eq!(db.offer_item("a", "x", "2").unwrap(), Seen::New);
+        assert_eq!(db.check_item("a", "x", "2").unwrap(), Seen::New);
     }
 
     #[test]
