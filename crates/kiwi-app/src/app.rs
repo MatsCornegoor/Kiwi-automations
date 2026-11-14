@@ -5,7 +5,7 @@ use crate::engine::EngineHandle;
 use crate::events::Timeline;
 use crate::form::AutomationForm;
 use crate::pages::{connectors::ConnectorsState, projects::ProjectForm, settings::SettingsState};
-use crate::widgets::{self, ERR, OK, WARN};
+use crate::widgets::{self, ERR, WARN};
 use eframe::egui::{self, RichText};
 use kiwi_core::automation::{self, Automation};
 use kiwi_core::db::{Run, RunFilter, RunStatus};
@@ -429,14 +429,11 @@ impl KiwiApp {
             ui.add_space(10.0);
             match (&self.engine, &self.snapshot) {
                 (Some(e), Some(s)) => {
-                    ui.weak(format!("pid {} · since {}", s.pid, s.started.map(|t| t.format("%H:%M").to_string()).unwrap_or_default()));
                     if !e.is_local() {
                         ui.weak("connected to a running engine");
                     }
                     if s.paused {
                         widgets::pill(ui, "scheduling paused", WARN);
-                    } else {
-                        widgets::pill(ui, "engine running", OK);
                     }
                 }
                 _ => {
