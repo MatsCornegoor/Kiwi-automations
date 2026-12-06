@@ -1,11 +1,7 @@
 //! The automation form: editable state ⇄ `automation::Meta` + prompt.
 
-use crate::widgets::split_lines;
 use anyhow::{bail, Result};
-use kiwi_core::automation::{
-    self, Automation, Cleanup, IsolationMode, Meta, NoChanges, ProjectSel, Retrigger, Retry, Route, RouteMap, RouteRule,
-    SessionMode, DEFAULT_ALLOWED_TOOLS,
-};
+use kiwi_core::automation::{self, Automation, Cleanup, IsolationMode, Meta, NoChanges, ProjectSel, Retrigger, Route, RouteMap, RouteRule, SessionMode, Trigger};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -84,6 +80,9 @@ pub struct QueryRow {
     pub value: String,
 }
 
+/// What the editor shows. Everything else in the file (timeouts, retries,
+/// isolation, tool lists, …) lives in `base` and is written back unchanged;
+/// it is changed in the file or through the kiwi MCP.
 #[derive(Debug, Clone)]
 pub struct AutomationForm {
     pub is_new: bool,
@@ -100,10 +99,6 @@ pub struct AutomationForm {
     pub source: String,
     pub query: Vec<QueryRow>,
     pub poll: String,
-    pub backfill: bool,
-    pub retrigger_on_change: bool,
-    pub grace: String,
-    pub precheck: String,
 
     pub projects_mode: ProjectsMode,
     pub selected_projects: Vec<String>,
@@ -115,43 +110,25 @@ pub struct AutomationForm {
     pub route_rules: Vec<RouteRule>,
     pub route_otherwise: Option<String>,
 
+    /// Connectors whose tools (MCP server, skills) Claude gets.
     pub uses: Vec<String>,
-    /// Search text in the connector tools picker (UI only).
-    pub uses_search: String,
-    pub skill: String,
 
     pub model: String,
     /// A model id that isn't one of the presets (shows the text field).
     pub custom_model: bool,
     /// Max spend per run in USD; 0 means no limit.
     pub budget: f64,
-    pub timeout: String,
-    /// Empty means the default (15m); `off` disables it.
-    pub stall_timeout: String,
-    /// Extra attempts after a failed run; 0 means no retries.
-    pub retries: u32,
-    pub retry_delay: String,
-    pub custom_tools: bool,
-    pub allowed_tools: String,
-    pub denied_tools: String,
-    pub allowed_domains: String,
-    pub system_prompt: String,
 
-    pub isolation: IsolationMode,
-    pub session: SessionMode,
-    /// Not shown in the form (kept so hand-written values survive a save).
-    pub push: bool,
-    pub autocommit: bool,
     pub pull_request: bool,
     pub pr_draft: bool,
-    pub cleanup: Cleanup,
-    pub no_changes: NoChanges,
 
     pub on_start: Vec<ActionRow>,
     pub on_success: Vec<ActionRow>,
     pub on_failure: Vec<ActionRow>,
 
     pub prompt: String,
+    /// The frontmatter as loaded: settings the editor doesn't show.
+    pub base: Meta,
     pub error: Option<String>,
 }
 
@@ -221,12 +198,13 @@ fn action_list(rows: &[ActionRow]) -> Result<Vec<BTreeMap<String, Value>>> {
 
 impl AutomationForm {
     pub fn new_default() -> Self {
-        let mut f = Self::from_meta("", &Meta::default(), "Describe the task for {{ project.name }} here.\n");
+        let mut base = Meta::default();
+        base.claude.timeout = Some("30m".into());
+        let mut f = Self::from_meta("", &base, "Describe the task for {{ project.name }} here.\n");
         f.is_new = true;
         f.trigger = TriggerKind::Schedule;
         f.schedule_mode = ScheduleMode::Weekdays;
         f.budget = 2.0;
-        f.timeout = "30m".into();
         f
     }
 
@@ -280,10 +258,6 @@ impl AutomationForm {
             source: t.source.clone().unwrap_or_default(),
             query,
             poll: t.poll.clone().map(|p| p.trim_start_matches("every").trim().to_string()).unwrap_or_else(|| "15m".into()),
-            backfill: t.backfill,
-            retrigger_on_change: m.retrigger == Retrigger::OnChange,
-            grace: m.missed_run_grace.clone().unwrap_or_default(),
-            precheck: m.precheck.clone().unwrap_or_default(),
             projects_mode,
             selected_projects: selected,
             project_search: String::new(),
@@ -301,38 +275,63 @@ impl AutomationForm {
                 _ => None,
             },
             uses: m.uses.clone(),
-            uses_search: String::new(),
-            skill: m.skill.clone().unwrap_or_default(),
             model: c.model.clone().unwrap_or_default(),
             custom_model: c.model.as_deref().is_some_and(|m| !MODEL_PRESETS.contains(&m)),
             budget: c.max_budget_usd.unwrap_or(0.0),
-            timeout: c.timeout.clone().unwrap_or_default(),
-            stall_timeout: c.stall_timeout.clone().unwrap_or_default(),
-            retries: m.retry.as_ref().map(|r| r.max).unwrap_or(0),
-            retry_delay: m.retry.as_ref().and_then(|r| r.delay.clone()).unwrap_or_default(),
-            custom_tools: c.allowed_tools.is_some(),
-            allowed_tools: c
-                .allowed_tools
-                .clone()
-                .unwrap_or_else(|| DEFAULT_ALLOWED_TOOLS.iter().map(|s| s.to_string()).collect())
-                .join("\n"),
-            denied_tools: c.denied_tools.join("\n"),
-            allowed_domains: c.allowed_domains.join("\n"),
-            system_prompt: c.append_system_prompt.clone().unwrap_or_default(),
-            isolation: m.isolation.clone(),
-            session: m.session.clone(),
-            push: m.push,
-            autocommit: m.autocommit,
             pull_request: m.pull_request.is_some(),
             pr_draft: m.pull_request.as_ref().map(|p| p.draft).unwrap_or(true),
-            cleanup: m.cleanup.clone(),
-            no_changes: m.no_changes.clone(),
             on_start: action_rows(&m.on_start),
             on_success: action_rows(&m.on_success),
             on_failure: action_rows(&m.on_failure),
             prompt: prompt.trim().to_string(),
+            base: m.clone(),
             error: None,
         }
+    }
+
+    /// Settings kept from the file that differ from the defaults, as short
+    /// phrases ("timeout 45m", "2 retries"), for the editor's summary.
+    pub fn file_only_settings(&self) -> Vec<String> {
+        let m = &self.base;
+        let c = &m.claude;
+        let d = Meta::default();
+        let mut out = vec![];
+        let mut add = |cond: bool, s: String| {
+            if cond {
+                out.push(s);
+            }
+        };
+        if let Some(sk) = &m.skill {
+            add(true, format!("skill {sk}"));
+        }
+        if let Some(t) = &c.timeout {
+            add(true, format!("timeout {t}"));
+        }
+        if let Some(t) = &c.stall_timeout {
+            add(true, format!("stall timeout {t}"));
+        }
+        if let Some(r) = &m.retry {
+            add(r.max > 0, format!("{} {}", r.max, if r.max == 1 { "retry" } else { "retries" }));
+        }
+        add(m.isolation == IsolationMode::Strict, "strict isolation".into());
+        add(m.session == SessionMode::Reuse, "continues the previous session".into());
+        add(c.allowed_tools.is_some(), "custom tool allowlist".into());
+        add(!c.denied_tools.is_empty(), format!("{} denied tool rule(s)", c.denied_tools.len()));
+        add(!c.allowed_domains.is_empty(), format!("extra domains: {}", c.allowed_domains.join(", ")));
+        add(c.append_system_prompt.is_some(), "extra system prompt".into());
+        if let Some(p) = &m.precheck {
+            add(true, format!("precheck `{p}`"));
+        }
+        if let Some(g) = &m.missed_run_grace {
+            add(self.trigger == TriggerKind::Schedule, format!("catch up {g}"));
+        }
+        add(self.trigger == TriggerKind::Source && !m.trigger.backfill, "skips items that existed before".into());
+        add(self.trigger == TriggerKind::Source && m.retrigger == Retrigger::OnChange, "runs again when an item changes".into());
+        add(m.push && !self.pull_request, "pushes the branch".into());
+        add(!m.autocommit, "no autocommit".into());
+        add(m.no_changes != d.no_changes, format!("no changes counts as {}", match m.no_changes { NoChanges::Skip => "skipped", NoChanges::Fail => "failed", NoChanges::Succeed => "succeeded" }));
+        add(m.cleanup != d.cleanup, match m.cleanup { Cleanup::Keep => "always keeps the worktree".into(), Cleanup::Delete => "deletes the worktree".into(), Cleanup::KeepIfChanged => String::new() });
+        out
     }
 
     pub fn schedule_string(&self) -> String {
@@ -352,9 +351,12 @@ impl AutomationForm {
     }
 
     pub fn to_meta(&self) -> Result<Meta> {
-        let mut m = Meta::default();
+        // Start from the file so settings the editor doesn't show survive.
+        let mut m = self.base.clone();
         m.description = Self::opt(&self.description);
         m.enabled = self.enabled;
+        let backfill = m.trigger.backfill;
+        m.trigger = Trigger { backfill, ..Default::default() };
         match self.trigger {
             TriggerKind::Manual => {}
             TriggerKind::Schedule => {
@@ -379,15 +381,12 @@ impl AutomationForm {
                     q.insert(k.to_string(), parse_value(v));
                 }
                 m.trigger.query = Value::Object(q);
-                m.trigger.poll = Some(format!("every {}", self.poll.trim()));
-                m.trigger.backfill = self.backfill;
-                if self.retrigger_on_change {
-                    m.retrigger = Retrigger::OnChange;
-                }
+                let poll = self.poll.trim();
+                m.trigger.poll = Some(format!("every {}", if poll.is_empty() { "15m" } else { poll }));
             }
         }
-        m.missed_run_grace = Self::opt(&self.grace);
-        m.precheck = Self::opt(&self.precheck);
+        m.projects = None;
+        m.route = None;
         match self.projects_mode {
             ProjectsMode::All => m.projects = Some(ProjectSel::One("*".into())),
             ProjectsMode::Selected => {
@@ -400,7 +399,6 @@ impl AutomationForm {
                 if self.route.trim().is_empty() {
                     bail!("enter a route template, e.g. {{{{ item.repo }}}}");
                 }
-                m.projects = None;
                 m.route = Some(Route::Template(self.route.trim().to_string()));
             }
             ProjectsMode::Map => {
@@ -416,28 +414,13 @@ impl AutomationForm {
                 if map.is_empty() && self.route_otherwise.is_none() {
                     bail!("add at least one mapping, or send other items to a project");
                 }
-                m.projects = None;
                 m.route = Some(Route::Map(RouteMap { field: self.route_field.trim().to_string(), map, otherwise: self.route_otherwise.clone() }));
             }
         }
         m.uses = self.uses.clone();
-        m.skill = Self::opt(&self.skill);
         m.claude.model = Self::opt(&self.model);
         m.claude.max_budget_usd = (self.budget > 0.0).then_some(self.budget);
-        m.claude.timeout = Self::opt(&self.timeout);
-        m.claude.stall_timeout = Self::opt(&self.stall_timeout);
-        m.retry = (self.retries > 0).then(|| Retry { max: self.retries, delay: Self::opt(&self.retry_delay) });
-        m.no_changes = self.no_changes.clone();
-        m.claude.allowed_tools = self.custom_tools.then(|| split_lines(&self.allowed_tools));
-        m.claude.denied_tools = split_lines(&self.denied_tools);
-        m.claude.allowed_domains = split_lines(&self.allowed_domains);
-        m.claude.append_system_prompt = Self::opt(&self.system_prompt);
-        m.isolation = self.isolation.clone();
-        m.session = self.session.clone();
-        m.push = self.push;
-        m.autocommit = self.autocommit;
-        m.pull_request = self.pull_request.then(|| kiwi_core::automation::PullRequest { draft: self.pr_draft });
-        m.cleanup = self.cleanup.clone();
+        m.pull_request = self.pull_request.then_some(kiwi_core::automation::PullRequest { draft: self.pr_draft });
         m.on_start = action_list(&self.on_start)?;
         m.on_success = action_list(&self.on_success)?;
         m.on_failure = action_list(&self.on_failure)?;
@@ -482,7 +465,7 @@ mod tests {
         f.projects_mode = ProjectsMode::Route;
         f.route = "{{ item.repo }}".into();
         f.uses = vec!["github".into()];
-        f.skill = "github:fix-issue".into();
+        f.base.skill = Some("github:fix-issue".into());
         f.on_start = vec![ActionRow {
             target: "github.label".into(),
             args: String::new(),
@@ -509,6 +492,25 @@ mod tests {
         assert_eq!(back.on_success[1].args, "{{ run.result }}", "a template that starts with `{{` is not JSON");
         assert_eq!(a.on_start().unwrap()[0].args, serde_json::json!({ "labels": ["working"] }), "empty fields are left out");
         assert_eq!(back.on_start[0].fields.len(), 1);
+
+        // Settings the editor doesn't show are kept on save.
+        let mut keep = a.meta.clone();
+        keep.claude.timeout = Some("45m".into());
+        keep.retry = Some(kiwi_core::automation::Retry { max: 2, delay: None });
+        keep.isolation = IsolationMode::Strict;
+        keep.trigger.backfill = false;
+        let mut kf = AutomationForm::from_meta("fix-issues", &keep, "Fix {{ item.title }}");
+        kf.model = "opus".into();
+        let m = kf.to_meta().unwrap();
+        assert_eq!(m.claude.model.as_deref(), Some("opus"));
+        assert_eq!(m.claude.timeout.as_deref(), Some("45m"));
+        assert_eq!(m.retry.as_ref().map(|r| r.max), Some(2));
+        assert_eq!(m.isolation, IsolationMode::Strict);
+        assert_eq!(m.skill.as_deref(), Some("github:fix-issue"));
+        assert!(!m.trigger.backfill);
+        assert!(kf.file_only_settings().iter().any(|s| s == "timeout 45m"), "{:?}", kf.file_only_settings());
+        kf.trigger = TriggerKind::Manual;
+        assert!(kf.to_meta().unwrap().trigger.source.is_none(), "switching trigger clears the old one");
 
         // A field mapping survives the round trip; half-filled rows are dropped.
         let mut mf = AutomationForm::new_default();

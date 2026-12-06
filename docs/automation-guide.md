@@ -68,6 +68,27 @@ The `query` and action args are checked against the fields the connector declare
 
 Runs never write to protected branches (`protected_branches` in kiwi.toml, plus each project's base branch). Kiwi pushes only the run's own `kiwi/<automation>/<id>` branch, and Claude can't push or merge itself, so `pull_request` is the way to get work onto GitHub.
 
+The Kiwi app's editor shows only the settings people change often: trigger, filters, projects, model, budget, pull request, the connector's actions and the prompt. Everything else (timeouts, retries, isolation, session, tool lists, network domains, system prompt, precheck, catch-up, no_changes, cleanup, script actions) is set here, in the file; the app keeps those values when it saves.
+
+## Skills
+
+`skill: <name>` tells Claude to use a skill for the task. Skills come from connectors (`github:fix-issue`) or from kiwi's skills folder (`release-notes`). See them with `skills_list` and `skill_get`.
+
+Write your own with `skill_write`: a `SKILL.md` with frontmatter (`name`, and a `description` saying when to use it) and the instructions, plus any helper files. Executable files (anything under `scripts/` or starting with `#!`) may be run by Claude during the run, even with a custom `allowed_tools`, so a skill can bundle a check or a generator, e.g. `scripts/changelog.sh` that the instructions tell Claude to run.
+
+`kiwi-pr` is bundled and writes the pull request title and description. To change how PRs are written, `skill_write` with `name: kiwi-pr`; your version replaces the bundled one until you `skill_remove` it.
+
+## Script actions
+
+For a step that no connector offers, write a script with `script_write` and use it as `script.<name>` in `on_start`, `on_success` or `on_failure`:
+
+```yaml
+on_success:
+  - script.notify-slack: { channel: "#dev", text: "PR ready: {{ run.pr_url }}" }
+```
+
+The script receives JSON on stdin: `args` (the step's arguments, templates rendered), `item`, `project`, `run` (status, pr_url, result, changed_files, diff_stat, …), `actions` (earlier results), `automation` and `now`. Whatever it prints is the result (JSON if it parses, otherwise text), available to later steps as `{{ actions.script.<name> }}`. A non-zero exit fails the step. Scripts run in the run's worktree (in the scripts folder for `on_start`, before the worktree exists) for up to 120 seconds, with your normal permissions (not sandboxed). `.sh`, `.py`, `.js`/`.mjs`, `.rb` run with their interpreter; other files need a `#!` line. Check one with `script_test` before using it. Secrets belong in the macOS keychain or the environment, not in the script.
+
 ## Routing items to projects
 
 With a source, each item can go to its own project. Use `route` instead of `projects`:

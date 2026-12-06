@@ -334,6 +334,9 @@ impl Connector {
         if !is_valid_name(&manifest.id) {
             bail!("connector id `{}` may only contain letters, digits, `-` and `_`", manifest.id);
         }
+        if manifest.id == crate::scripts::PREFIX {
+            bail!("the connector id `{}` is reserved for script actions", manifest.id);
+        }
         let sdk: u32 = manifest.sdk.parse().map_err(|_| anyhow!("invalid sdk version `{}`", manifest.sdk))?;
         for name in manifest.sources.keys() {
             if !manifest.provides.sources.contains(name) {
