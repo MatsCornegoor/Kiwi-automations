@@ -38,17 +38,20 @@ label = "Issues"
 enrich = true                      # adds the comment thread (item.comments_text)
 [[sources.issues.fields]]
 key = "repos"
+primary = true
 label = "Repositories"
 kind = "multi"
 choices = true
 help = "The GitHub repos of your projects (set under Projects). Leave empty to search everything you can see (use `q` or `extra` to narrow it down)."
 [[sources.issues.fields]]
 key = "labels"
+primary = true
 label = "Labels"
 kind = "multi"
 help = "Only issues with all of these labels."
 [[sources.issues.fields]]
 key = "state"
+primary = true
 label = "State"
 kind = "select"
 default = "open"
@@ -79,16 +82,19 @@ label = "Pull requests"
 enrich = true
 [[sources.prs.fields]]
 key = "repos"
+primary = true
 label = "Repositories"
 kind = "multi"
 choices = true
 help = "The GitHub repos of your projects (set under Projects)."
 [[sources.prs.fields]]
 key = "labels"
+primary = true
 label = "Labels"
 kind = "multi"
 [[sources.prs.fields]]
 key = "state"
+primary = true
 label = "State"
 kind = "select"
 default = "open"

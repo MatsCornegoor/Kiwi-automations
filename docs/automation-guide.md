@@ -68,7 +68,7 @@ The `query` and action args are checked against the fields the connector declare
 
 Runs never write to protected branches (`protected_branches` in kiwi.toml, plus each project's base branch). Kiwi pushes only the run's own `kiwi/<automation>/<id>` branch, and Claude can't push or merge itself, so `pull_request` is the way to get work onto GitHub.
 
-The Kiwi app's editor shows only the settings people change often: trigger, filters, projects, model, budget, pull request, the connector's actions and the prompt. Everything else (timeouts, retries, isolation, session, tool lists, network domains, system prompt, precheck, catch-up, no_changes, cleanup, script actions) is set here, in the file; the app keeps those values when it saves.
+The Kiwi app's editor shows only the basics: name, description, enabled, the trigger, the trigger connector's main filters (the fields it marks `primary`) with how often to check, the model, the budget and the prompt. Everything else (projects and routing, pull requests, actions, connector tools, skills, script actions, other filters, timeouts, retries, isolation, session, tool lists, network domains, system prompt, precheck, no_changes, cleanup) is set here, in the file; the app keeps those values when it saves. When the user asks to change one of these, use these tools.
 
 ## Skills
 

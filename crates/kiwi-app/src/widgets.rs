@@ -506,16 +506,10 @@ fn paint_chevron(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
     painter.add(egui::Shape::line(pts, Stroke::new(1.5, color)));
 }
 
-/// shadcn-style multi-select combobox: the field shows the selection as
-/// removable tags; clicking opens a popup with search and checkable options.
-/// Returns true when the selection changed.
-pub fn multi_select(ui: &mut Ui, id_salt: &str, selected: &mut Vec<String>, options: &[String], search: &mut String, placeholder: &str) -> bool {
-    let pairs: Vec<(String, String)> = options.iter().map(|o| (o.clone(), o.clone())).collect();
-    multi_select_labeled(ui, id_salt, selected, &pairs, search, placeholder)
-}
-
-/// [`multi_select`] with options as `(value, label)`: `selected` holds values,
-/// the field and popup show labels.
+/// shadcn-style multi-select combobox, options as `(value, label)`: the
+/// field shows the selection as removable tags; clicking opens a popup with
+/// search and checkable options. `selected` holds values. Returns true when
+/// the selection changed.
 pub fn multi_select_labeled(
     ui: &mut Ui,
     id_salt: &str,
@@ -778,40 +772,6 @@ pub fn settings_section<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -
             add(ui)
         })
         .inner
-}
-
-/// A settings section for one thing (e.g. a connector): heading with a muted
-/// subtitle and, with `removable`, a Remove button on the right. Returns the
-/// content's result and whether Remove was clicked.
-pub fn settings_panel<R>(ui: &mut Ui, title: &str, subtitle: Option<&str>, removable: bool, add: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
-    let p = pal(ui);
-    ui.add_space(SECTION_GAP);
-    let mut removed = false;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(title).size(15.0).family(semibold()).color(p.fg));
-        if let Some(s) = subtitle {
-            ui.label(RichText::new(s).size(13.0).color(p.muted_fg));
-        }
-        if removable {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("Remove").clicked() {
-                    removed = true;
-                }
-            });
-        }
-    });
-    ui.add_space(10.0);
-    let r = Frame::new()
-        .fill(p.card)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(20, 0))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            add(ui)
-        })
-        .inner;
-    (r, removed)
 }
 
 /// Bottom padding of a row; the item spacing after its content already
