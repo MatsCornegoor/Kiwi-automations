@@ -2,6 +2,7 @@
 
 use crate::app::{KiwiApp, Msg, Page};
 use crate::form::{parse_value, show_value, AutomationForm, QueryRow, ScheduleMode, TriggerKind, WEEKDAYS};
+use crate::pages::mcp::McpModal;
 use crate::widgets::{self, card, section_title, settings_block, settings_row, settings_section, ERR};
 use eframe::egui::{self, ComboBox, RichText, TextEdit, Ui};
 use kiwi_core::automation::Automation;
@@ -18,10 +19,25 @@ impl KiwiApp {
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                 if widgets::primary_button(ui, "+ New automation").clicked() {
-                    self.edit_automation(None);
+                    self.automation_builder = true;
                 }
             });
         });
+        if self.automation_builder {
+            let open = self.claude_modal(
+                &ui.ctx().clone(),
+                &McpModal {
+                    id: "new-automation",
+                    title: "New automation",
+                    intro: "Ask Claude Code to make it. Claude writes the automation, picks the trigger, projects and \
+                            actions, dry-runs it and saves it disabled for you to check.",
+                    example: "Make a kiwi automation that fixes GitHub issues labelled claude in my webshop repo and opens a draft pull request",
+                },
+            );
+            if !open {
+                self.automation_builder = false;
+            }
+        }
 
         if self.automations.is_empty() && self.automation_errors.is_empty() {
             card(ui, |ui| {
@@ -494,7 +510,6 @@ fn connector_name(c: &Connector) -> String {
 /// "Fine-tune this automation using the MCP": an example prompt for Claude
 /// Code, fitting this automation, to copy.
 fn finetune_section(ui: &mut Ui, form: &AutomationForm, connector: Option<&Connector>) {
-    const CMD: &str = "kiwi mcp install";
     let name = if form.name.trim().is_empty() { "my new".to_string() } else { format!("the \u{201c}{}\u{201d}", form.name.trim()) };
     let what = match (form.trigger, connector.map(|c| c.id())) {
         (TriggerKind::Source, Some("github")) => {
@@ -512,28 +527,8 @@ fn finetune_section(ui: &mut Ui, form: &AutomationForm, connector: Option<&Conne
             ui,
             true,
             "Ask Claude Code",
-            Some("Projects, pull requests, actions on the item, scripts, skills, retries, timeouts and tool rules are set by Claude with Kiwi's tools. For example:"),
-            |ui| {
-                let p = widgets::pal(ui);
-                egui::Frame::new().fill(p.muted).corner_radius(8).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(RichText::new(&example).monospace()).wrap());
-                    });
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Copy prompt").clicked() {
-                        ui.ctx().copy_text(example.clone());
-                    }
-                    ui.add_space(12.0);
-                    ui.label(RichText::new("Give Claude Code Kiwi's tools once with").color(p.muted_fg));
-                    ui.label(RichText::new(CMD).monospace());
-                    if ui.small_button("Copy").clicked() {
-                        ui.ctx().copy_text(CMD.to_string());
-                    }
-                });
-            },
+            Some("Projects, pull requests, actions on the item, scripts, skills, retries, timeouts and tool rules are set by Claude with Kiwi's tools."),
+            |ui| widgets::example_prompt(ui, &example),
         );
     });
 }

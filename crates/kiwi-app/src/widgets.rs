@@ -309,6 +309,7 @@ pub enum Icon {
     Plug,
     Folder,
     Gear,
+    Terminal,
 }
 
 /// Paint `icon` scaled into `rect` (a square; the 24-unit grid fills it).
@@ -352,6 +353,11 @@ pub fn paint_icon(painter: &egui::Painter, icon: Icon, rect: egui::Rect, color: 
             }
             painter.add(closed(&pts, 0.7));
             painter.circle_stroke(at(12.0, 12.0), 3.0 * k, stroke);
+        }
+        Icon::Terminal => {
+            painter.add(closed(&[(2.0, 4.0), (22.0, 4.0), (22.0, 20.0), (2.0, 20.0)], 2.5));
+            painter.add(egui::Shape::line(vec![at(7.0, 9.0), at(10.5, 12.0), at(7.0, 15.0)], stroke));
+            painter.add(line((13.0, 15.0), (17.0, 15.0)));
         }
     }
 }
@@ -883,4 +889,30 @@ pub fn settings_block<R>(ui: &mut Ui, first: bool, title: &str, desc: Option<&st
     let r = content(ui);
     row_end(ui);
     r
+}
+
+/// A prompt to paste into Claude Code, in a muted box with a Copy button
+/// below it.
+pub fn example_prompt(ui: &mut Ui, text: &str) {
+    let p = pal(ui);
+    Frame::new()
+        .fill(p.muted)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(RichText::new("Example prompt").size(12.5).color(p.muted_fg));
+            ui.add(egui::Label::new(RichText::new(text).size(14.5).color(p.fg)).wrap());
+        });
+    ui.add_space(8.0);
+    let id = ui.scope_id().with(("copied", text));
+    let copied = ui.ctx().data(|d| d.get_temp::<f64>(id)).is_some_and(|t| ui.input(|i| i.time) - t < 1.5);
+    if ui.button(if copied { "Copied" } else { "Copy prompt" }).clicked() {
+        ui.ctx().copy_text(text.to_string());
+        let now = ui.input(|i| i.time);
+        ui.ctx().data_mut(|d| d.insert_temp(id, now));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(1600));
+    }
 }

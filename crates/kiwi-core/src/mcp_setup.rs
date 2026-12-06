@@ -49,6 +49,14 @@ fn quote(s: &str) -> String {
     }
 }
 
+/// Whether Claude Code has the server for every project (`~/.claude.json`);
+/// `None` when that file can't be read.
+pub fn is_registered() -> Option<bool> {
+    let text = std::fs::read_to_string(crate::paths::home().join(".claude.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    Some(v["mcpServers"].get(SERVER_NAME).is_some())
+}
+
 /// Add (or replace) the server in Claude Code's user config.
 pub fn register(claude: &Path, kiwi_exe: &Path, config_dir: &Path) -> Result<()> {
     // `mcp add` refuses an existing name; replace it so the path stays current.

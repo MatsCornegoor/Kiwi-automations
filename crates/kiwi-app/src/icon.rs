@@ -1,50 +1,55 @@
-//! The Kiwi icon: a kiwi footprint, drawn procedurally from signed distance
-//! functions (no image assets or decoders needed), plus a tiny PNG encoder
-//! used by the bundle script (`--export-icon`).
+//! The Kiwi icon: the logo in `assets/logo.svg` (one straight-edged path),
+//! drawn from its signed distance (no image decoders needed), plus a tiny
+//! PNG encoder used by the bundle script (`--export-icon`).
+
+use std::sync::OnceLock;
 
 type V = (f32, f32);
 
-fn len(x: f32, y: f32) -> f32 {
-    (x * x + y * y).sqrt()
+/// How much of the unit square the logo's height fills.
+const LOGO_HEIGHT: f32 = 0.64;
+
+/// The logo's outline in unit coordinates (y down), centred.
+fn outline() -> &'static [V] {
+    static PTS: OnceLock<Vec<V>> = OnceLock::new();
+    PTS.get_or_init(|| {
+        let svg = include_str!("../assets/logo.svg");
+        let d = svg.split(" d=\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or("");
+        let nums: Vec<f32> = d.split(|c: char| c.is_ascii_alphabetic() || c == ' ' || c == ',').filter_map(|t| t.parse().ok()).collect();
+        let pts: Vec<V> = nums.chunks_exact(2).map(|c| (c[0], c[1])).collect();
+        let (mut lo, mut hi) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+        for &(x, y) in &pts {
+            lo = (lo.0.min(x), lo.1.min(y));
+            hi = (hi.0.max(x), hi.1.max(y));
+        }
+        let k = LOGO_HEIGHT / (hi.1 - lo.1);
+        let c = ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0);
+        pts.iter().map(|&(x, y)| (0.5 + (x - c.0) * k, 0.5 + (y - c.1) * k)).collect()
+    })
 }
 
-/// Approximate distance to an ellipse (good enough for anti-aliasing).
-fn ellipse(p: V, c: V, r: V) -> f32 {
-    let (x, y) = ((p.0 - c.0) / r.0, (p.1 - c.1) / r.1);
-    (len(x, y) - 1.0) * r.0.min(r.1)
-}
-
-/// Segment from `a` to `b` whose radius tapers from `ra` to `rb`.
-fn capsule(p: V, a: V, b: V, ra: f32, rb: f32) -> f32 {
-    let (pa, ba) = ((p.0 - a.0, p.1 - a.1), (b.0 - a.0, b.1 - a.1));
-    let h = ((pa.0 * ba.0 + pa.1 * ba.1) / (ba.0 * ba.0 + ba.1 * ba.1)).clamp(0.0, 1.0);
-    len(pa.0 - ba.0 * h, pa.1 - ba.1 * h) - (ra + (rb - ra) * h)
-}
-
-/// A soft, hand-made wobble for edges: low-frequency ripples by angle.
-fn wobble(p: V, c: V, amp: f32, seed: f32) -> f32 {
-    let a = (p.1 - c.1).atan2(p.0 - c.0);
-    amp * ((3.0 * a + seed).sin() * 0.6 + (5.0 * a + seed * 2.3).sin() * 0.4)
-}
-
-/// Clockwise tilt of the footprint, in degrees, so it steps towards the
-/// top right.
-const TILT: f32 = 15.0;
-
-/// Distance to the footprint in unit coordinates (y down): three toes and a
-/// heel pad, with slightly irregular edges, tilted by [`TILT`] around the
-/// centre. Negative inside.
+/// Distance to the logo in unit coordinates; negative inside.
 fn footprint(p: V) -> f32 {
-    // Rotate the sample point the other way to tilt the shape clockwise.
-    let (sin, cos) = (-TILT.to_radians()).sin_cos();
-    let (x, y) = (p.0 - 0.5, p.1 - 0.5);
-    let p = (0.5 + x * cos - y * sin, 0.5 + x * sin + y * cos);
-    let heel = ellipse(p, (0.5, 0.71), (0.12, 0.095)) + wobble(p, (0.5, 0.71), 0.006, 1.0);
-    let toes = [((0.41, 0.52), (0.27, 0.29), 0.062), ((0.505, 0.49), (0.51, 0.18), 0.066), ((0.60, 0.52), (0.74, 0.30), 0.06)];
-    toes.iter().fold(heel, |d, (a, b, r)| d.min(capsule(p, *a, *b, *r, r * 0.72) + wobble(p, *b, 0.004, r * 40.0)))
+    let pts = outline();
+    let mut best = f32::MAX;
+    let mut inside = false;
+    for i in 0..pts.len() {
+        let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+        let (pa, ba) = ((p.0 - a.0, p.1 - a.1), (b.0 - a.0, b.1 - a.1));
+        let h = ((pa.0 * ba.0 + pa.1 * ba.1) / (ba.0 * ba.0 + ba.1 * ba.1).max(1e-12)).clamp(0.0, 1.0);
+        best = best.min((pa.0 - ba.0 * h).powi(2) + (pa.1 - ba.1 * h).powi(2));
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0) {
+            inside = !inside;
+        }
+    }
+    if inside {
+        -best.sqrt()
+    } else {
+        best.sqrt()
+    }
 }
 
-/// Coverage (0..1) of the footprint at pixel (x, y) of a `size` square. The
+/// Coverage (0..1) of the logo at pixel (x, y) of a `size` square. The
 /// unit square is scaled by `1 - 2 * pad` around the centre (negative `pad`
 /// zooms in).
 fn coverage(x: u32, y: u32, size: u32, pad: f32) -> f32 {
@@ -55,7 +60,7 @@ fn coverage(x: u32, y: u32, size: u32, pad: f32) -> f32 {
     (0.5 - footprint((u, v)) * inner).clamp(0.0, 1.0)
 }
 
-/// RGBA pixels of the app icon: a rounded zinc square with a white footprint.
+/// RGBA pixels of the app icon: a rounded zinc square with the white logo.
 pub fn app_icon(size: u32) -> Vec<u8> {
     let s = size as f32;
     let mut px = vec![0u8; (size * size * 4) as usize];
@@ -96,12 +101,12 @@ pub fn tray_icon(size: u32) -> Vec<u8> {
     mask(size, [0, 0, 0])
 }
 
-/// White footprint on transparent, for tinting in the UI (the sidebar logo).
+/// White logo on transparent, for tinting in the UI (the sidebar logo).
 pub fn logo(size: u32) -> Vec<u8> {
     mask(size, [255, 255, 255])
 }
 
-/// The footprint alone, zoomed to the part inside the app icon's square.
+/// The logo alone, zoomed to the part inside the app icon's square.
 fn mask(size: u32, rgb: [u8; 3]) -> Vec<u8> {
     let mut px = vec![0u8; (size * size * 4) as usize];
     for y in 0..size {
@@ -191,14 +196,17 @@ mod tests {
         let px = app_icon(64);
         let mid = ((32 * 64 + 10) * 4) as usize;
         assert_eq!(px[mid + 3], 255);
-        // The heel pad is white, the corner is clear.
-        let heel = ((45 * 64 + 32) * 4) as usize;
-        assert!(px[heel] > 240, "{}", px[heel]);
+        // A pixel well inside the logo is white, the corner is clear.
+        let d = |(x, y): (u32, u32)| footprint(((x as f32 + 0.5) / 64.0, (y as f32 + 0.5) / 64.0));
+        let (x, y) = (0..64u32 * 64).map(|i| (i % 64, i / 64)).min_by(|a, b| d(*a).total_cmp(&d(*b))).unwrap();
+        assert!(d((x, y)) < 0.0 && footprint((0.02, 0.02)) > 0.0);
+        let inside = ((y * 64 + x) * 4) as usize;
+        assert!(px[inside] > 240, "{}", px[inside]);
         assert_eq!(px[3], 0);
-        // The menu bar icon is opaque on the middle toe and clear beside it.
+        // The menu bar icon is opaque on the logo and clear at its edge.
         let tray = tray_icon(64);
-        assert!(tray[((20 * 64 + 32) * 4 + 3) as usize] > 200);
-        assert_eq!(tray[((20 * 64 + 4) * 4 + 3) as usize], 0);
+        assert!(tray.chunks_exact(4).any(|p| p[3] > 250));
+        assert_eq!(tray[((32 * 64 + 1) * 4 + 3) as usize], 0);
         let png = encode_png(&px, 64, 64);
         assert_eq!(&png[1..4], b"PNG");
         assert_eq!(crc32(b"IEND"), 0xae42_6082);
