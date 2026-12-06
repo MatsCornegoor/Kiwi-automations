@@ -16,8 +16,11 @@ const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "Kiwi runs Claude Code automations locally: connectors (GitHub, Todoist, or custom) and schedules start \
 sandboxed Claude sessions in git worktrees of registered projects. Use these tools to manage automations, runs, projects, \
-settings, the engine and connectors. To build a new connector, read `connector_guide` first and create it with \
-`connector_create`; to write an automation, read `automation_guide` first. Create automations disabled and confirm with \
+settings, the engine, connectors, skills and scripts. To build a new connector, read `connector_guide` first and create it \
+with `connector_create`; to write an automation, read `automation_guide` first. For a small custom step (notify a chat, \
+call an API, update a file) write a script with `script_write` instead of a connector; for reusable instructions or \
+helper scripts Claude runs during a run, write a skill with `skill_write`. The Kiwi app shows only the common settings; \
+everything else in the automation file is changed through these tools. Create automations disabled and confirm with \
 the user before enabling them or starting runs.";
 
 pub fn serve(config_dir: &Path) -> Result<()> {

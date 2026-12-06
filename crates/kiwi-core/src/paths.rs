@@ -47,6 +47,10 @@ impl Paths {
     pub fn skills_dir(&self) -> PathBuf {
         self.config_dir.join("skills")
     }
+    /// Small programs automations use as `script.<name>` actions.
+    pub fn scripts_dir(&self) -> PathBuf {
+        self.config_dir.join("scripts")
+    }
     pub fn repos_dir(&self) -> PathBuf {
         self.root.join("repos")
     }
@@ -103,6 +107,7 @@ impl Paths {
             self.automations_dir(),
             self.connectors_dir(),
             self.skills_dir(),
+            self.scripts_dir(),
             self.root.clone(),
             self.repos_dir(),
             self.worktrees_dir(),

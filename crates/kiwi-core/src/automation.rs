@@ -561,9 +561,27 @@ impl Automation {
         if let Some((p, _)) = self.meta.skill.as_deref().and_then(|s| s.split_once(':')) {
             out.push(p.to_string());
         }
-        for a in self.on_start().unwrap_or_default().into_iter().chain(self.on_success().unwrap_or_default()).chain(self.on_failure().unwrap_or_default()) {
-            out.push(a.connector);
+        for a in self.actions() {
+            if a.connector != crate::scripts::PREFIX {
+                out.push(a.connector);
+            }
         }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Every action in on_start, on_success and on_failure (unparsable lists skipped).
+    pub fn actions(&self) -> Vec<ActionSpec> {
+        let mut out = self.on_start().unwrap_or_default();
+        out.extend(self.on_success().unwrap_or_default());
+        out.extend(self.on_failure().unwrap_or_default());
+        out
+    }
+
+    /// Scripts this automation runs as `script.<name>` actions.
+    pub fn scripts(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.actions().into_iter().filter(|a| a.connector == crate::scripts::PREFIX).map(|a| a.action).collect();
         out.sort();
         out.dedup();
         out

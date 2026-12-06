@@ -1,59 +1,55 @@
-//! The Kiwi icon: a "k" of three even, round-ended strokes (a long one rising
-//! to the top right, two short ones curving out of it), drawn procedurally from signed distance functions (no image assets or decoders
-//! needed), plus a tiny PNG encoder used by the bundle script
-//! (`--export-icon`).
+//! The Kiwi icon: the logo in `assets/logo.svg` (one straight-edged path),
+//! drawn from its signed distance (no image decoders needed), plus a tiny
+//! PNG encoder used by the bundle script (`--export-icon`).
+
+use std::sync::OnceLock;
 
 type V = (f32, f32);
 
-fn len(x: f32, y: f32) -> f32 {
-    (x * x + y * y).sqrt()
+/// How much of the unit square the logo's height fills.
+const LOGO_HEIGHT: f32 = 0.64;
+
+/// The logo's outline in unit coordinates (y down), centred.
+fn outline() -> &'static [V] {
+    static PTS: OnceLock<Vec<V>> = OnceLock::new();
+    PTS.get_or_init(|| {
+        let svg = include_str!("../assets/logo.svg");
+        let d = svg.split(" d=\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or("");
+        let nums: Vec<f32> = d.split(|c: char| c.is_ascii_alphabetic() || c == ' ' || c == ',').filter_map(|t| t.parse().ok()).collect();
+        let pts: Vec<V> = nums.chunks_exact(2).map(|c| (c[0], c[1])).collect();
+        let (mut lo, mut hi) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+        for &(x, y) in &pts {
+            lo = (lo.0.min(x), lo.1.min(y));
+            hi = (hi.0.max(x), hi.1.max(y));
+        }
+        let k = LOGO_HEIGHT / (hi.1 - lo.1);
+        let c = ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0);
+        pts.iter().map(|&(x, y)| (0.5 + (x - c.0) * k, 0.5 + (y - c.1) * k)).collect()
+    })
 }
 
-/// Distance to a round-ended stroke from `a` to `b`, `r` thick.
-fn stroke(p: V, a: V, b: V, r: f32) -> f32 {
-    let (pa, ba) = ((p.0 - a.0, p.1 - a.1), (b.0 - a.0, b.1 - a.1));
-    let h = ((pa.0 * ba.0 + pa.1 * ba.1) / (ba.0 * ba.0 + ba.1 * ba.1)).clamp(0.0, 1.0);
-    len(pa.0 - ba.0 * h, pa.1 - ba.1 * h) - r
+/// Distance to the logo in unit coordinates; negative inside.
+fn footprint(p: V) -> f32 {
+    let pts = outline();
+    let mut best = f32::MAX;
+    let mut inside = false;
+    for i in 0..pts.len() {
+        let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+        let (pa, ba) = ((p.0 - a.0, p.1 - a.1), (b.0 - a.0, b.1 - a.1));
+        let h = ((pa.0 * ba.0 + pa.1 * ba.1) / (ba.0 * ba.0 + ba.1 * ba.1).max(1e-12)).clamp(0.0, 1.0);
+        best = best.min((pa.0 - ba.0 * h).powi(2) + (pa.1 - ba.1 * h).powi(2));
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0) {
+            inside = !inside;
+        }
+    }
+    if inside {
+        -best.sqrt()
+    } else {
+        best.sqrt()
+    }
 }
 
-/// Smooth minimum: a union whose joins are filleted over about `k`.
-fn smin(a: f32, b: f32, k: f32) -> f32 {
-    let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
-    b + (a - b) * h - k * h * (1.0 - h)
-}
-
-/// The long stroke, from bottom left to top right.
-const STEM: (V, V) = ((0.22, 0.84), (RIGHT, 0.14));
-
-/// Where the two short strokes leave the long one (on its centre line).
-const JOIN: V = (0.444, 0.56);
-
-/// The vertical line all three strokes end on, at the right.
-const RIGHT: f32 = 0.78;
-
-/// Half the width of every stroke.
-const WEIGHT: f32 = 0.042;
-
-/// How much of the unit square the mark spans, around the centre.
-const SCALE: f32 = 0.8;
-
-/// Distance to the mark in unit coordinates (y down), negative inside.
-fn mark(p: V) -> f32 {
-    let p = (0.5 + (p.0 - 0.5) / SCALE, 0.5 + (p.1 - 0.5) / SCALE);
-    let stem = stroke(p, STEM.0, STEM.1, WEIGHT);
-    let arm = stroke(p, JOIN, (RIGHT, 0.535), WEIGHT);
-    let leg = stroke(p, JOIN, (RIGHT, 0.84), WEIGHT);
-    // Curve the short strokes into the long one and into each other...
-    let joined = smin(smin(stem, arm, 0.06), leg, 0.06);
-    // ...but only on their side of its centre line, so its other edge stays
-    // straight.
-    let ((ax, ay), (bx, by)) = STEM;
-    let (dx, dy) = (bx - ax, by - ay);
-    let far_side = -(dx * (p.1 - ay) - dy * (p.0 - ax)) / len(dx, dy);
-    stem.min(joined.max(far_side)) * SCALE
-}
-
-/// Coverage (0..1) of the mark at pixel (x, y) of a `size` square. The
+/// Coverage (0..1) of the logo at pixel (x, y) of a `size` square. The
 /// unit square is scaled by `1 - 2 * pad` around the centre (negative `pad`
 /// zooms in).
 fn coverage(x: u32, y: u32, size: u32, pad: f32) -> f32 {
@@ -61,15 +57,10 @@ fn coverage(x: u32, y: u32, size: u32, pad: f32) -> f32 {
     let inner = s * (1.0 - 2.0 * pad);
     let u = ((x as f32 + 0.5) - s * pad) / inner;
     let v = ((y as f32 + 0.5) - s * pad) / inner;
-    (0.5 - mark((u, v)) * inner).clamp(0.0, 1.0)
+    (0.5 - footprint((u, v)) * inner).clamp(0.0, 1.0)
 }
 
-/// Olive green behind the mark.
-const BACKGROUND: [f32; 3] = [84.0, 107.0, 46.0];
-/// Pale lime for the mark.
-const INK: [f32; 3] = [228.0, 242.0, 170.0];
-
-/// RGBA pixels of the app icon: a rounded olive square with a lime mark.
+/// RGBA pixels of the app icon: a rounded zinc square with the white logo.
 pub fn app_icon(size: u32) -> Vec<u8> {
     let s = size as f32;
     let mut px = vec![0u8; (size * size * 4) as usize];
@@ -83,8 +74,18 @@ pub fn app_icon(size: u32) -> Vec<u8> {
             if a <= 0.0 {
                 continue;
             }
+            // Vertical gradient.
+            let t = ((fy - margin) / inner).clamp(0.0, 1.0);
+            let top = [63.0, 63.0, 70.0]; // zinc-700
+            let bottom = [9.0, 9.0, 11.0]; // zinc-950
+            let mut c = [0.0f32; 3];
+            for i in 0..3 {
+                c[i] = top[i] + (bottom[i] - top[i]) * t;
+            }
             let w = coverage(x, y, size, 0.0);
-            let c: [f32; 3] = std::array::from_fn(|i| BACKGROUND[i] * (1.0 - w) + INK[i] * w);
+            for i in 0..3 {
+                c[i] = c[i] * (1.0 - w) + 250.0 * w;
+            }
             let o = ((y * size + x) * 4) as usize;
             px[o] = c[0] as u8;
             px[o + 1] = c[1] as u8;
@@ -100,12 +101,12 @@ pub fn tray_icon(size: u32) -> Vec<u8> {
     mask(size, [0, 0, 0])
 }
 
-/// White mark on transparent, for tinting in the UI (the sidebar logo).
+/// White logo on transparent, for tinting in the UI (the sidebar logo).
 pub fn logo(size: u32) -> Vec<u8> {
     mask(size, [255, 255, 255])
 }
 
-/// The mark alone, zoomed to the part inside the app icon's square.
+/// The logo alone, zoomed to the part inside the app icon's square.
 fn mask(size: u32, rgb: [u8; 3]) -> Vec<u8> {
     let mut px = vec![0u8; (size * size * 4) as usize];
     for y in 0..size {
@@ -195,14 +196,17 @@ mod tests {
         let px = app_icon(64);
         let mid = ((32 * 64 + 10) * 4) as usize;
         assert_eq!(px[mid + 3], 255);
-        // The mark is lime where the strokes meet, the corner is clear.
-        let join = ((35 * 64 + 29) * 4) as usize;
-        assert_eq!(px[join + 1], INK[1] as u8);
+        // A pixel well inside the logo is white, the corner is clear.
+        let d = |(x, y): (u32, u32)| footprint(((x as f32 + 0.5) / 64.0, (y as f32 + 0.5) / 64.0));
+        let (x, y) = (0..64u32 * 64).map(|i| (i % 64, i / 64)).min_by(|a, b| d(*a).total_cmp(&d(*b))).unwrap();
+        assert!(d((x, y)) < 0.0 && footprint((0.02, 0.02)) > 0.0);
+        let inside = ((y * 64 + x) * 4) as usize;
+        assert!(px[inside] > 240, "{}", px[inside]);
         assert_eq!(px[3], 0);
-        // The menu bar icon is opaque on the upper arm and clear beside it.
+        // The menu bar icon is opaque on the logo and clear at its edge.
         let tray = tray_icon(64);
-        assert!(tray[((35 * 64 + 39) * 4 + 3) as usize] > 200);
-        assert_eq!(tray[((20 * 64 + 4) * 4 + 3) as usize], 0);
+        assert!(tray.chunks_exact(4).any(|p| p[3] > 250));
+        assert_eq!(tray[((32 * 64 + 1) * 4 + 3) as usize], 0);
         let png = encode_png(&px, 64, 64);
         assert_eq!(&png[1..4], b"PNG");
         assert_eq!(crc32(b"IEND"), 0xae42_6082);

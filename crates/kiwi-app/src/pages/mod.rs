@@ -1,5 +1,6 @@
 pub mod automations;
 pub mod connectors;
+pub mod mcp;
 pub mod projects;
 pub mod runs;
 pub mod settings;

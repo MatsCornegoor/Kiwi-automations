@@ -8,7 +8,7 @@ use kiwi_core::builtin::{self, AUTOMATION_GUIDE, CONNECTOR_GUIDE};
 use kiwi_core::config::{is_valid_name, ProjectConfig};
 use kiwi_core::connector::Connector;
 use kiwi_core::db::{Run, RunFilter, RunStatus};
-use kiwi_core::{config_edit, secret};
+use kiwi_core::{config_edit, scripts, secret, skills};
 use kiwi_engine::{login, Request};
 use kiwi_runner::Env;
 use serde_json::{json, Map, Value};
@@ -43,6 +43,22 @@ fn tools() -> Vec<Tool> {
                     "path": { "type": "string", "description": "e.g. connector.toml, bin/linear, skills/fix/SKILL.md" },
                     "content": { "type": "string" },
                     "executable": { "type": "boolean", "description": "chmod +x (automatic for bin/* and the manifest's command)" }
+                },
+                "required": ["path", "content"],
+                "additionalProperties": false
+            }
+        })
+    };
+    let files_skill = || {
+        json!({
+            "type": "array",
+            "description": "Files to write, relative to the skill folder",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "e.g. SKILL.md, scripts/check.sh, reference.md" },
+                    "content": { "type": "string" },
+                    "executable": { "type": "boolean", "description": "chmod +x (automatic for scripts/*, bin/* and files starting with #!)" }
                 },
                 "required": ["path", "content"],
                 "additionalProperties": false
@@ -123,6 +139,36 @@ fn tools() -> Vec<Tool> {
                 "value": { "description": "The new value; null to remove" },
                 "store_in_keychain": { "type": "boolean", "description": "For claude_token: store it in the macOS Keychain (default true on macOS)" }
             }), &["key", "value"])),
+        // Skills.
+        t("skills_list", "Skills automations can use with `skill:`: your own skills in the config skills folder, the bundled ones (e.g. kiwi-pr, which writes pull request text; write your own version to change it) and those of connectors.", none()),
+        t("skill_get", "One skill with all its files. Use `<connector>:<skill>` for a connector's skill.",
+            obj(json!({ "name": { "type": "string", "description": "e.g. kiwi-pr, release-notes, github:fix-issue" } }), &["name"])),
+        t("skill_write", "Create or change a skill in the config skills folder: SKILL.md (frontmatter with `name` and `description`, then instructions) plus any helper files, such as scripts Claude runs during the run (scripts/* and files starting with #! are made executable and Claude may run them). Writing a bundled skill's name (kiwi-pr) makes your own version that replaces it. Files not named keep their content. Use it in an automation with `skill: <name>`.",
+            obj(json!({
+                "name": { "type": "string", "description": "Skill name: letters, digits, - and _" },
+                "files": files_skill(),
+                "delete": { "type": "array", "items": { "type": "string" }, "description": "Paths to delete" }
+            }), &["name"])),
+        t("skill_remove", "Delete a skill from the config skills folder. Removing your version of a bundled skill brings the bundled one back. Refuses when automations use it unless `force`.",
+            obj(json!({ "name": { "type": "string" }, "force": { "type": "boolean" } }), &["name"])),
+        // Scripts.
+        t("scripts_list", "Script actions: small programs in the config scripts folder that automations run as `script.<name>` steps in on_start / on_success / on_failure.", none()),
+        t("script_get", "One script's code and the automations that use it.", obj(json!({ "name": { "type": "string" } }), &["name"])),
+        t("script_write", "Create or replace a script action. The step's input arrives as JSON on stdin: `args` (the step's rendered arguments), `item`, `project`, `run` (status, pr_url, result, changed_files, …), `actions` (earlier results), `automation` and `now`. Print JSON (or text) as the result, readable later as `{{ actions.script.<name> }}`; exit non-zero to fail the step. Runs in the run's worktree with your normal permissions, not sandboxed, for up to 120s. Start with a comment line describing it. Use as `on_success: [ { script.<name>: { …args } } ]`.",
+            obj(json!({
+                "file": { "type": "string", "description": "File name with extension, e.g. notify-slack.py, tidy.sh, post.mjs (sh, bash, zsh, py, js/mjs/cjs and rb run with their interpreter; anything else needs a #! line)" },
+                "content": { "type": "string" },
+                "replace": { "type": "boolean", "description": "Allow overwriting an existing script (default false)" }
+            }), &["file", "content"])),
+        t("script_test", "Run a script with sample input, as a step would (no run is recorded).",
+            obj(json!({
+                "name": { "type": "string" },
+                "args": { "description": "The step's args" },
+                "item": { "type": "object", "description": "Item fields, e.g. {\"title\": \"Fix login\"}" },
+                "run": { "type": "object", "description": "Run fields to fake, e.g. {\"status\": \"succeeded\", \"pr_url\": \"https://…\"}" }
+            }), &["name"])),
+        t("script_remove", "Delete a script. Refuses when automations use it unless `force`.",
+            obj(json!({ "name": { "type": "string" }, "force": { "type": "boolean" } }), &["name"])),
         // Connectors.
         t("connector_guide", "How to build a connector: the protocol, the manifest and the workflow with these tools. Read before connector_create.", none()),
         t("connectors_list", "Installed connectors with their sources, actions, skills and status.", none()),
@@ -277,6 +323,34 @@ pub fn call(config_dir: &Path, name: &str, a: &Value) -> Result<String> {
 
         "settings_get" => settings_get(&env, config_dir),
         "settings_set" => settings_set(&env, req(a, "key")?, &a["value"], flag(a, "store_in_keychain")),
+
+        "skills_list" => skills_list(&env),
+        "skill_get" => skill_get(&env, req(a, "name")?),
+        "skill_write" => skill_write(&env, req(a, "name")?, &a["files"], &a["delete"]),
+        "skill_remove" => skill_remove(&env, req(a, "name")?, flag(a, "force").unwrap_or(false)),
+
+        "scripts_list" => scripts_list(&env),
+        "script_get" => {
+            let sc = scripts::find(&env.paths.scripts_dir(), req(a, "name")?)?;
+            pretty(&json!({
+                "name": sc.name,
+                "file": sc.path,
+                "description": sc.description,
+                "content": std::fs::read_to_string(&sc.path)?,
+                "used_by": script_users(&env, &sc.name),
+            }))
+        }
+        "script_write" => script_write(&env, req(a, "file")?, req(a, "content")?, flag(a, "replace").unwrap_or(false)),
+        "script_test" => script_test(&env, req(a, "name")?, a),
+        "script_remove" => {
+            let sc = scripts::find(&env.paths.scripts_dir(), req(a, "name")?)?;
+            let users = script_users(&env, &sc.name);
+            if !users.is_empty() && !flag(a, "force").unwrap_or(false) {
+                bail!("script `{}` is used by: {} (pass force: true to remove it anyway)", sc.name, users.join(", "));
+            }
+            std::fs::remove_file(&sc.path)?;
+            Ok(format!("removed {}", sc.path.display()))
+        }
 
         "connectors_list" => connectors_list(&env),
         "connector_get" => connector_get(&env, req(a, "id")?),
@@ -554,6 +628,9 @@ fn automation_write(env: &Env, name: &str, content: &str, replace: bool) -> Resu
             }
         }
     }
+    for sc in a.scripts() {
+        scripts::find(&env.paths.scripts_dir(), &sc).context("write it first with script_write")?;
+    }
     let check = kiwi_core::connector::check_automation(&a, &env.registry);
     if !check.errors.is_empty() {
         bail!("{} (see connector_get for the declared fields)", check.errors.join("; "));
@@ -797,24 +874,6 @@ fn connectors_list(env: &Env) -> Result<String> {
     }))
 }
 
-fn list_files(dir: &Path, base: &Path, out: &mut Vec<String>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = entries.filter_map(|e| e.ok()).collect();
-    entries.sort_by_key(|e| e.file_name());
-    for e in entries {
-        let name = e.file_name();
-        if name == "target" || name == ".git" || name == "node_modules" {
-            continue;
-        }
-        let p = e.path();
-        if p.is_dir() {
-            list_files(&p, base, out);
-        } else if let Ok(rel) = p.strip_prefix(base) {
-            out.push(rel.to_string_lossy().into_owned());
-        }
-    }
-}
-
 fn connector_get(env: &Env, id: &str) -> Result<String> {
     let c = env.registry.require(id)?;
     let configured = env.cfg.connectors.get(id).cloned().unwrap_or_default();
@@ -833,7 +892,7 @@ fn connector_get(env: &Env, id: &str) -> Result<String> {
         .collect();
     let extra: Vec<&String> = configured.keys().filter(|k| !c.manifest.settings.iter().any(|s| &s.key == *k)).collect();
     let mut files = vec![];
-    list_files(&c.dir, &c.dir, &mut files);
+    skills::list_files(&c.dir, &c.dir, &mut files);
     pretty(&json!({
         "manifest": c.manifest,
         "dir": c.dir,
@@ -874,7 +933,7 @@ fn write_files(dir: &Path, files: &[FileSpec]) -> Result<()> {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(&p, &f.content).with_context(|| format!("writing {}", p.display()))?;
-        if f.executable || f.path.starts_with("bin") {
+        if f.executable || f.path.starts_with("bin") || f.path.starts_with("scripts") || f.content.starts_with("#!") {
             make_executable(&p)?;
         }
     }
@@ -1017,6 +1076,229 @@ fn connector_configure(env: &Env, id: &str, key: &str, value: &Value, keychain: 
     Ok(out)
 }
 
+// ── skills ──────────────────────────────────────────────────────────────
+
+/// Automations whose `skill:` is `name` (a skill in the skills folder).
+fn skill_users(env: &Env, name: &str) -> Vec<String> {
+    let (all, _) = automation::load_all(&env.paths.automations_dir());
+    all.iter().filter(|a| a.meta.skill.as_deref() == Some(name)).map(|a| a.name.clone()).collect()
+}
+
+fn skills_list(env: &Env) -> Result<String> {
+    let own: Vec<Value> = skills::list(&env.paths.skills_dir())
+        .into_iter()
+        .map(|s| {
+            let used_by = skill_users(env, &s.name);
+            let mut v = serde_json::to_value(&s).unwrap_or_default();
+            v["use_as"] = json!(if s.kind == "own" { format!("skill: {}", s.name) } else { "used automatically".to_string() });
+            v["used_by"] = json!(used_by);
+            v
+        })
+        .collect();
+    let connector: Vec<Value> = env
+        .registry
+        .connectors
+        .iter()
+        .flat_map(|c| {
+            c.manifest.provides.skills.iter().map(move |sk| {
+                let description = std::fs::read_to_string(c.skill_dir(sk).join("SKILL.md")).ok().and_then(|t| skills::frontmatter(&t).ok()).and_then(|(_, d)| d);
+                json!({ "name": format!("{}:{sk}", c.id()), "description": description, "use_as": format!("skill: {}:{sk}", c.id()) })
+            })
+        })
+        .collect();
+    pretty(&json!({
+        "skills": own,
+        "connector_skills": connector,
+        "folder": env.paths.skills_dir(),
+        "note": "kiwi-pr is used automatically for pull requests. Change a connector's skill with connector_fork + connector_update, or write your own skill.",
+    }))
+}
+
+fn skill_get(env: &Env, name: &str) -> Result<String> {
+    let read_dir = |dir: &Path| -> Vec<Value> {
+        let mut files = vec![];
+        skills::list_files(dir, dir, &mut files);
+        files
+            .into_iter()
+            .map(|f| match std::fs::read_to_string(dir.join(&f)) {
+                Ok(c) => json!({ "path": f, "content": c }),
+                Err(_) => json!({ "path": f, "content": null, "note": "not text" }),
+            })
+            .collect()
+    };
+    if let Some((cid, sk)) = name.split_once(':') {
+        let c = env.registry.require(cid)?;
+        ensure!(c.manifest.provides.skills.iter().any(|s| s == sk), "connector `{cid}` has no skill `{sk}` (has: {})", c.manifest.provides.skills.join(", "));
+        return pretty(&json!({ "name": name, "kind": "connector", "dir": c.skill_dir(sk), "files": read_dir(&c.skill_dir(sk)) }));
+    }
+    let info = skills::list(&env.paths.skills_dir()).into_iter().find(|s| s.name == name).with_context(|| format!("no skill `{name}` (see skills_list)"))?;
+    let files = match &info.dir {
+        Some(d) => read_dir(d),
+        None => skills::bundled(name).map(|b| b.files.iter().map(|(p, c)| json!({ "path": p, "content": c })).collect()).unwrap_or_default(),
+    };
+    pretty(&json!({ "name": name, "kind": info.kind, "dir": info.dir, "files": files, "used_by": skill_users(env, name) }))
+}
+
+fn skill_write(env: &Env, name: &str, files: &Value, delete: &Value) -> Result<String> {
+    ensure!(is_valid_name(name), "name may only contain letters, digits, `-` and `_` (connector skills are changed with connector_fork + connector_update)");
+    let dir = env.paths.skills_dir().join(name);
+    let files = parse_files(files)?;
+    let deletes: Vec<PathBuf> = delete
+        .as_array()
+        .map(|l| l.iter().map(|p| safe_rel(p.as_str().context("`delete` takes paths")?)).collect::<Result<Vec<_>>>())
+        .transpose()?
+        .unwrap_or_default();
+    ensure!(!deletes.iter().any(|d| d == Path::new("SKILL.md")), "a skill needs its SKILL.md; use skill_remove to delete the skill");
+    let existed = dir.join("SKILL.md").is_file();
+    // Check the SKILL.md the skill will have before touching anything.
+    let skill_md = match files.iter().find(|f| f.path == Path::new("SKILL.md")) {
+        Some(f) => f.content.clone(),
+        None if existed => std::fs::read_to_string(dir.join("SKILL.md"))?,
+        None => match skills::bundled(name) {
+            Some(b) => b.files.iter().find(|(p, _)| *p == "SKILL.md").map(|(_, c)| c.to_string()).unwrap_or_default(),
+            None => bail!("a new skill needs a SKILL.md: frontmatter with `name: {name}` and a `description`, then the instructions"),
+        },
+    };
+    skills::validate(name, &skill_md)?;
+    let mut notes = vec![];
+    if !existed {
+        // Your version of a bundled skill starts from the bundled files.
+        if skills::write_bundled(name, &dir)? {
+            notes.push(format!("made your own version of the bundled `{name}`; it replaces the bundled one (skill_remove brings it back)"));
+        }
+    }
+    std::fs::create_dir_all(&dir)?;
+    write_files(&dir, &files)?;
+    let mut deleted = vec![];
+    for rel in deletes {
+        let full = dir.join(&rel);
+        if full.is_dir() {
+            std::fs::remove_dir_all(&full)?;
+        } else if full.exists() {
+            std::fs::remove_file(&full)?;
+        } else {
+            continue;
+        }
+        deleted.push(rel.to_string_lossy().into_owned());
+    }
+    let mut all = vec![];
+    skills::list_files(&dir, &dir, &mut all);
+    let exec = skills::executables(&dir);
+    pretty(&json!({
+        "saved": dir,
+        "action": if existed { "updated" } else { "created" },
+        "files": all,
+        "deleted": deleted,
+        "runnable_by_claude": exec,
+        "notes": notes,
+        "use_as": if skills::bundled(name).is_some() { "used automatically".to_string() } else { format!("skill: {name}") },
+        "used_by": skill_users(env, name),
+    }))
+}
+
+fn skill_remove(env: &Env, name: &str, force: bool) -> Result<String> {
+    ensure!(is_valid_name(name), "connector skills are removed with connector_update");
+    let dir = env.paths.skills_dir().join(name);
+    if !dir.join("SKILL.md").is_file() {
+        if skills::bundled(name).is_some() {
+            bail!("`{name}` is bundled with kiwi and has no version of yours to remove");
+        }
+        bail!("no skill `{name}` in {}", env.paths.skills_dir().display());
+    }
+    let bundled = skills::bundled(name).is_some();
+    let users = skill_users(env, name);
+    if !bundled && !users.is_empty() && !force {
+        bail!("skill `{name}` is used by: {} (pass force: true to remove it anyway)", users.join(", "));
+    }
+    std::fs::remove_dir_all(&dir)?;
+    Ok(if bundled { format!("removed your version of {name}; the bundled one is used again") } else { format!("removed {}", dir.display()) })
+}
+
+// ── scripts ─────────────────────────────────────────────────────────────
+
+/// Automations with a `script.<name>` action.
+fn script_users(env: &Env, name: &str) -> Vec<String> {
+    let (all, _) = automation::load_all(&env.paths.automations_dir());
+    all.iter().filter(|a| a.scripts().iter().any(|s| s == name)).map(|a| a.name.clone()).collect()
+}
+
+fn scripts_list(env: &Env) -> Result<String> {
+    let dir = env.paths.scripts_dir();
+    let list: Vec<Value> = scripts::list(&dir)
+        .into_iter()
+        .map(|sc| {
+            json!({
+                "name": sc.name,
+                "file": sc.path,
+                "description": sc.description,
+                "use_as": format!("script.{}", sc.name),
+                "used_by": script_users(env, &sc.name),
+            })
+        })
+        .collect();
+    pretty(&json!({ "scripts": list, "folder": dir }))
+}
+
+fn script_write(env: &Env, file: &str, content: &str, replace: bool) -> Result<String> {
+    let path = Path::new(file);
+    ensure!(path.components().count() == 1 && !file.starts_with('.'), "`file` is a plain file name like notify-slack.py");
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    ensure!(is_valid_name(&stem), "the name before the extension may only contain letters, digits, `-` and `_`");
+    let dir = env.paths.scripts_dir();
+    std::fs::create_dir_all(&dir)?;
+    let dest = dir.join(file);
+    let existed = dest.exists();
+    ensure!(!existed || replace, "script `{file}` already exists (pass replace: true to overwrite it)");
+    if let Some(other) = scripts::list(&dir).into_iter().find(|sc| sc.name == stem && sc.path != dest) {
+        bail!("{} already uses the name `{stem}`; remove it or pick another name", other.path.display());
+    }
+    let mut warnings = vec![];
+    if scripts::interpreter(&dest).is_none() && !content.starts_with("#!") {
+        warnings.push("no known extension and no #! line: kiwi can't tell how to run it".to_string());
+    }
+    if scripts::description(content).is_none() {
+        warnings.push("start with a comment line saying what it does; it is shown in scripts_list".to_string());
+    }
+    let content = if content.ends_with('\n') { content.to_string() } else { format!("{content}\n") };
+    std::fs::write(&dest, &content)?;
+    make_executable(&dest)?;
+    pretty(&json!({
+        "saved": dest,
+        "action": if existed { "replaced" } else { "created" },
+        "use_as": format!("on_success:\n  - script.{stem}: {{ …args }}"),
+        "warnings": warnings,
+        "next": "try it with script_test",
+        "used_by": script_users(env, &stem),
+    }))
+}
+
+fn script_test(env: &Env, name: &str, a: &Value) -> Result<String> {
+    let dir = env.paths.scripts_dir();
+    let sc = scripts::find(&dir, name)?;
+    let mut run = json!({
+        "id": "test", "branch": "kiwi/test/test", "worktree": null, "status": "succeeded", "changed": false,
+        "pushed": false, "pr_url": null, "result": null, "cost_usd": null, "attempt": 1, "retry_of": null,
+        "commits": [], "changed_files": [], "diff_stat": "",
+    });
+    if let Some(o) = a["run"].as_object() {
+        for (k, v) in o {
+            run[k] = v.clone();
+        }
+    }
+    let input = json!({
+        "args": a.get("args").cloned().unwrap_or(json!({})),
+        "item": a.get("item").cloned().unwrap_or(json!({})),
+        "project": { "name": "test", "base": "main", "repo": null },
+        "run": run,
+        "actions": {},
+        "automation": { "name": "test", "trigger": "test" },
+        "now": chrono::Local::now().to_rfc3339(),
+    });
+    let started = std::time::Instant::now();
+    let result = scripts::run(&sc, &input, &dir, scripts::TIMEOUT)?;
+    pretty(&json!({ "result": result, "seconds": started.elapsed().as_secs_f32(), "input": input }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1077,6 +1359,51 @@ mod tests {
         let env = Env::load(cfg.clone()).unwrap();
         assert!(!env.paths.connectors_dir().join("x").exists());
         assert!(!env.paths.connectors_dir().join(".incoming-x").exists());
+    }
+
+    #[test]
+    fn skills_override_and_scripts() {
+        let (_d, cfg) = setup();
+        let env = Env::load(cfg.clone()).unwrap();
+        let list = call(&cfg, "skills_list", &json!({})).unwrap();
+        assert!(list.contains("\"kiwi-pr\"") && list.contains("\"bundled\""), "{list}");
+
+        // A new skill needs a valid SKILL.md; nothing is written otherwise.
+        let bad = json!([{ "path": "SKILL.md", "content": "---\nname: other\ndescription: x\n---\nhi" }]);
+        assert!(call(&cfg, "skill_write", &json!({ "name": "notes", "files": bad })).is_err());
+        assert!(!env.paths.skills_dir().join("notes").exists());
+        let good = json!([
+            { "path": "SKILL.md", "content": "---\nname: notes\ndescription: Write release notes\n---\nRun scripts/count.sh" },
+            { "path": "scripts/count.sh", "content": "echo 3" },
+        ]);
+        let out = call(&cfg, "skill_write", &json!({ "name": "notes", "files": good })).unwrap();
+        assert!(out.contains("scripts/count.sh") && out.contains("skill: notes"), "{out}");
+        assert!(skills::executables(&env.paths.skills_dir().join("notes")).contains(&"scripts/count.sh".to_string()));
+        assert!(call(&cfg, "skill_get", &json!({ "name": "notes" })).unwrap().contains("echo 3"));
+
+        // Changing one file of kiwi-pr makes your own version from the bundled one.
+        let extra = json!([{ "path": "style.md", "content": "Use emoji" }]);
+        let out = call(&cfg, "skill_write", &json!({ "name": "kiwi-pr", "files": extra })).unwrap();
+        assert!(out.contains("own version"), "{out}");
+        let got = call(&cfg, "skill_get", &json!({ "name": "kiwi-pr" })).unwrap();
+        assert!(got.contains("\"override\"") && got.contains("Use emoji") && got.contains("name: kiwi-pr"), "{got}");
+        assert!(call(&cfg, "skill_remove", &json!({ "name": "kiwi-pr" })).unwrap().contains("bundled one is used again"));
+        assert!(call(&cfg, "skill_remove", &json!({ "name": "kiwi-pr" })).is_err());
+
+        // Scripts: write, test, use in an automation, refuse removal while used.
+        let code = "# Echo the args back\nread input\necho \"$input\"\n";
+        call(&cfg, "script_write", &json!({ "file": "echo.sh", "content": code })).unwrap();
+        assert!(call(&cfg, "script_write", &json!({ "file": "echo.py", "content": "# x\n" })).is_err(), "same name twice");
+        let out = call(&cfg, "script_test", &json!({ "name": "echo", "args": { "to": "me" }, "run": { "status": "failed" } })).unwrap();
+        assert!(out.contains("\"to\": \"me\"") && out.contains("\"failed\""), "{out}");
+        call(&cfg, "project_set", &json!({ "name": "demo", "path": "/tmp/demo" })).unwrap();
+        let au = "---\nprojects: [demo]\nskill: notes\non_success:\n  - script.echo: { to: me }\nenabled: false\n---\nGo\n";
+        call(&cfg, "automation_write", &json!({ "name": "rel", "content": au })).unwrap();
+        let missing = au.replace("script.echo", "script.nope");
+        assert!(call(&cfg, "automation_write", &json!({ "name": "rel2", "content": missing })).is_err());
+        assert!(call(&cfg, "scripts_list", &json!({})).unwrap().contains("\"rel\""));
+        assert!(call(&cfg, "script_remove", &json!({ "name": "echo" })).is_err());
+        assert!(call(&cfg, "skill_remove", &json!({ "name": "notes" })).is_err());
     }
 
     #[test]

@@ -148,6 +148,10 @@ pub struct Field {
     /// Other fields whose values the choices depend on (sent as `values`).
     #[serde(default)]
     pub depends_on: Vec<String>,
+    /// Shown in the app's automation editor. The rest are set in the
+    /// automation file (or through the kiwi MCP).
+    #[serde(default)]
+    pub primary: bool,
 }
 
 /// A ready-made action: one of the connector's actions with fixed args, for
@@ -334,6 +338,9 @@ impl Connector {
         if !is_valid_name(&manifest.id) {
             bail!("connector id `{}` may only contain letters, digits, `-` and `_`", manifest.id);
         }
+        if manifest.id == crate::scripts::PREFIX {
+            bail!("the connector id `{}` is reserved for script actions", manifest.id);
+        }
         let sdk: u32 = manifest.sdk.parse().map_err(|_| anyhow!("invalid sdk version `{}`", manifest.sdk))?;
         for name in manifest.sources.keys() {
             if !manifest.provides.sources.contains(name) {
@@ -505,6 +512,22 @@ impl Connector {
         }
     }
 
+    /// The fields of `source.<name>` / `action.<name>` the app shows: those
+    /// marked `primary`, or (when none is) the required ones, or the first two.
+    pub fn primary_fields(&self, context: &str) -> Vec<Field> {
+        let all = self.fields(context);
+        let pick = |f: fn(&Field) -> bool| all.iter().filter(|x| f(x)).cloned().collect::<Vec<_>>();
+        let primary = pick(|f| f.primary);
+        if !primary.is_empty() {
+            return primary;
+        }
+        let required = pick(|f| f.required);
+        if !required.is_empty() {
+            return required;
+        }
+        all.iter().take(2).cloned().collect()
+    }
+
     /// Options for a declared source/action field with `choices = true`.
     pub fn field_choices(&self, context: &str, field: &str, values: Map<String, Value>, config: Map<String, Value>) -> Result<Vec<Choice>> {
         if !self.fields(context).iter().any(|f| f.key == field && f.choices) {
@@ -589,7 +612,7 @@ mod tests {
     use super::*;
 
     fn field(key: &str, kind: &str) -> Field {
-        Field { key: key.into(), label: None, kind: kind.into(), help: None, placeholder: None, required: false, default: None, options: vec![], choices: false, depends_on: vec![] }
+        Field { key: key.into(), label: None, kind: kind.into(), help: None, placeholder: None, required: false, default: None, options: vec![], choices: false, depends_on: vec![], primary: false }
     }
 
     #[test]

@@ -422,7 +422,7 @@ fn execute_inner(
     // The rendered mcp.json holds connector credentials and is only read when
     // Claude starts: remove it once Claude exits, or on any earlier error.
     let mcp_guard = RemoveOnDrop(mcp_file.clone());
-    let spec = isolation::Spec {
+    let mut spec = isolation::Spec {
         mode: a.meta.isolation.clone(),
         root: &paths.root,
         worktree: &worktree,
@@ -476,6 +476,7 @@ fn execute_inner(
 
     // 5. skills
     let mut excludes = vec![];
+    let mut installed: Vec<String> = vec![];
     for id in &connector_ids {
         let Some(p) = env.registry.get(id) else { continue };
         for skill in &p.manifest.provides.skills {
@@ -486,11 +487,22 @@ fn execute_inner(
             let dest = worktree.join(".claude/skills").join(skill);
             copy_dir(&src, &dest)?;
             excludes.push(format!("/.claude/skills/{skill}/"));
+            installed.push(skill.clone());
         }
     }
     for skill in &kiwi_skills {
         if kiwi_core::skills::materialize(skill, &paths.skills_dir(), &worktree.join(".claude/skills").join(skill))? {
             excludes.push(format!("/.claude/skills/{skill}/"));
+            installed.push(skill.clone());
+        }
+    }
+    // Executable files a skill ships (e.g. scripts/check.sh) may be run by
+    // Claude, even with a custom tool allowlist.
+    for skill in &installed {
+        for rule in skill_script_rules(&worktree, skill) {
+            if !spec.allowed_tools.contains(&rule) {
+                spec.allowed_tools.push(rule);
+            }
         }
     }
     if pr.is_some() {
@@ -817,6 +829,9 @@ fn run_actions(
         // Each action sees the results of the ones before it.
         let ctx = context_with(env, req, run, outputs, changes);
         let res = (|| -> Result<Value> {
+            if spec.connector == kiwi_core::scripts::PREFIX {
+                return run_script(env, run, &spec.action, &spec.args, &ctx);
+            }
             let connector = env.registry.require(&spec.connector)?;
             let args = template::render_value(&spec.args, &ctx)?;
             let config = env.cfg.connector_config(&spec.connector)?;
@@ -834,6 +849,30 @@ fn run_actions(
         }
     }
     errors
+}
+
+/// Permission rules that let Claude run the executable files of a skill
+/// installed in the worktree, by relative or absolute path.
+fn skill_script_rules(worktree: &Path, skill: &str) -> Vec<String> {
+    let dir = worktree.join(".claude/skills").join(skill);
+    kiwi_core::skills::executables(&dir)
+        .into_iter()
+        .flat_map(|rel| {
+            let r = format!(".claude/skills/{skill}/{rel}");
+            [format!("Bash({r}:*)"), format!("Bash(./{r}:*)"), format!("Bash({}:*)", worktree.join(&r).display())]
+        })
+        .collect()
+}
+
+/// A `script.<name>` action: the script gets the template context plus the
+/// rendered `args` on stdin and runs in the worktree (or the scripts folder).
+fn run_script(env: &Env, run: &Run, name: &str, args: &Value, ctx: &Value) -> Result<Value> {
+    let dir = env.paths.scripts_dir();
+    let script = kiwi_core::scripts::find(&dir, name)?;
+    let mut input = ctx.clone();
+    input["args"] = template::render_value(args, ctx)?;
+    let cwd = run.worktree.as_deref().map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or(dir);
+    kiwi_core::scripts::run(&script, &input, &cwd, kiwi_core::scripts::TIMEOUT)
 }
 
 fn cleanup(env: &Env, req: &RunRequest, run: &Run, log: &mut RunLog) -> Result<()> {

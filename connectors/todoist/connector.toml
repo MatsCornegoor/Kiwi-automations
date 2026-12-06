@@ -26,16 +26,18 @@ choices = true
 label = "Tasks"
 enrich = true                      # adds the task's comments (item.comments_text)
 [[sources.tasks.fields]]
+key = "project_id"
+primary = true
+label = "Project"
+kind = "select"
+choices = true
+[[sources.tasks.fields]]
 key = "label"
+primary = true
 label = "Label"
 kind = "select"
 choices = true
 help = "Only tasks with this label."
-[[sources.tasks.fields]]
-key = "project_id"
-label = "Project"
-kind = "select"
-choices = true
 [[sources.tasks.fields]]
 key = "section_id"
 label = "Section"

@@ -9,6 +9,7 @@ pub mod db;
 pub mod paths;
 pub mod connector;
 pub mod schedule;
+pub mod scripts;
 pub mod secret;
 pub mod skills;
 pub mod template;

@@ -1,10 +1,11 @@
 //! Connectors: list, settings form, test fetch, add, and MCP setup for building new ones.
 
 use crate::app::{KiwiApp, Msg};
+use crate::pages::mcp::McpModal;
 use crate::widgets::{self, card, chips, settings_block, settings_row, settings_section, ERR, OK, WARN};
 use eframe::egui::{self, ComboBox, Grid, RichText, TextEdit, Ui};
 use kiwi_core::connector::Connector;
-use kiwi_core::{config_edit, mcp_setup, secret};
+use kiwi_core::{config_edit, secret};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -119,73 +120,17 @@ impl KiwiApp {
         if !self.connectors.builder {
             return;
         }
-        let kiwi = std::env::current_exe().map(|e| mcp_setup::kiwi_exe_near(&e)).unwrap_or_else(|_| "kiwi".into());
-        let command = mcp_setup::shell_command(&kiwi, &self.config_dir);
-        let mut close = false;
-        let mut copied = false;
-        let mut install = false;
-        let resp = egui::Modal::new(egui::Id::unique("build-connector")).show(ctx, |ui| {
-            ui.set_width(520.0);
-            ui.spacing_mut().item_spacing.y = 6.0;
-            egui::Frame::new().inner_margin(egui::Margin::same(12)).show(ui, |ui| {
-                ui.label(RichText::new("Build a connector").size(20.0).family(widgets::medium()));
-                ui.add_space(12.0);
-                ui.label(
-                    "Connectors are built with Claude Code through Kiwi's MCP server. Claude writes the connector, \
-                     installs it here, fills in its settings and tests it. The same server lets Claude manage your \
-                     automations, runs, projects and settings.",
-                );
-                ui.add_space(20.0);
-                ui.label(RichText::new("Add the server to Claude Code once").family(widgets::medium()));
-                ui.add_space(6.0);
-                let mut shown = command.clone();
-                ui.add(
-                    TextEdit::multiline(&mut shown)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY)
-                        .margin(egui::Margin::symmetric(12, 10))
-                        .interactive(false),
-                );
-                ui.add_space(20.0);
-                ui.label(RichText::new("Then ask Claude").family(widgets::medium()));
-                ui.add_space(6.0);
-                ui.weak("Restart Claude Code and ask, for example: \"Build a kiwi connector for Linear issues labelled claude\".");
-                ui.add_space(28.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if widgets::primary_button(ui, "Add to Claude Code").clicked() {
-                        install = true;
-                    }
-                    if ui.button("Copy command").clicked() {
-                        ui.ctx().copy_text(command.clone());
-                        copied = true;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
-                            close = true;
-                        }
-                    });
-                });
-            });
-        });
-        if install {
-            let claude_bin = self.env.as_ref().and_then(|e| e.cfg.claude_bin.clone());
-            let config_dir = self.config_dir.clone();
-            self.spawn(move || {
-                let r = kiwi_runner::claude::find_claude(claude_bin.as_deref()).and_then(|claude| mcp_setup::register(&claude, &kiwi, &config_dir));
-                match r {
-                    Ok(()) => Msg::Toast("Added Kiwi to Claude Code — restart Claude Code to use it".into(), false),
-                    Err(e) => Msg::Toast(format!("{e:#}"), true),
-                }
-            });
-            close = true;
-        }
-        if copied {
-            self.toast("Command copied — run it in a terminal", false);
-            close = true;
-        }
-        if close || resp.should_close() {
+        let open = self.claude_modal(
+            ctx,
+            &McpModal {
+                id: "build-connector",
+                title: "Build a connector",
+                intro: "Ask Claude Code to build it. Claude writes the connector, installs it here, fills in its \
+                        settings and tests it.",
+                example: "Build a kiwi connector for Linear issues labelled claude",
+            },
+        );
+        if !open {
             self.connectors.builder = false;
         }
     }

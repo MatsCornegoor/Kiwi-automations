@@ -108,6 +108,8 @@ label = "Team"
 kind = "select"                   # text | textarea | number | bool | select | multi
 choices = true                    # options from `choices` (context "source.issues")
 required = true
+primary = true                    # shown in the app's automation editor; keep it to the
+                                  # 2-3 fields people change, the rest are set via the MCP
 [[sources.issues.fields]]
 key = "state"
 label = "State"

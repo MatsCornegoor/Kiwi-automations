@@ -28,6 +28,7 @@ pub enum Page {
     Run(String),
     Connectors,
     Projects,
+    Mcp,
     Settings,
 }
 
@@ -87,6 +88,10 @@ pub struct KiwiApp {
     last_refresh: Option<Instant>,
 
     pub form: Option<(Option<PathBuf>, AutomationForm)>,
+    /// The "New automation" dialog is open.
+    pub automation_builder: bool,
+    /// Whether Claude Code has Kiwi's MCP server, and when that was checked.
+    pub mcp_registered: Option<(Instant, Option<bool>)>,
     pub run_view: Option<RunView>,
     pub connectors: ConnectorsState,
     pub project_form: Option<ProjectForm>,
@@ -156,6 +161,8 @@ impl KiwiApp {
             runs_filter: RunsFilter::default(),
             last_refresh: None,
             form: None,
+            automation_builder: false,
+            mcp_registered: None,
             run_view: None,
             connectors: ConnectorsState::default(),
             project_form: None,
@@ -226,6 +233,7 @@ impl KiwiApp {
                 self.edit_project(Some(arg.to_string()));
             }
             "settings" => self.page = Page::Settings,
+            "mcp" => self.page = Page::Mcp,
             _ => self.page = Page::Automations,
         }
     }
@@ -408,11 +416,12 @@ impl KiwiApp {
         ui.add_space(12.0);
         use widgets::Icon;
         let active_runs = self.snapshot.as_ref().map(|s| s.active.len()).unwrap_or(0);
-        let items: [(Icon, &str, Page, String); 5] = [
+        let items: [(Icon, &str, Page, String); 6] = [
             (Icon::Zap, "Automations", Page::Automations, format!("{}", self.automations.len())),
             (Icon::Play, "Runs", Page::Runs, if active_runs > 0 { format!("{active_runs} active") } else { String::new() }),
             (Icon::Plug, "Connectors", Page::Connectors, String::new()),
             (Icon::Folder, "Projects", Page::Projects, self.env.as_ref().map(|e| e.cfg.projects.len().to_string()).unwrap_or_default()),
+            (Icon::Terminal, "MCP", Page::Mcp, String::new()),
             (Icon::Gear, "Settings", Page::Settings, String::new()),
         ];
         for (icon, label, page, badge) in items {
@@ -606,6 +615,7 @@ impl eframe::App for KiwiApp {
                             Page::Run(_) => self.page_run(ui),
                             Page::Connectors => self.page_connectors(ui),
                             Page::Projects => self.page_projects(ui),
+                            Page::Mcp => self.page_mcp(ui),
                             Page::Settings => self.page_settings(ui),
                         }
                         ui.add_space(30.0);

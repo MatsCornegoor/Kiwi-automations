@@ -208,6 +208,11 @@ pub fn doctor(config_dir: &Path) -> Result<()> {
                 problems.push(format!("connector `{p}` not installed"));
             }
         }
+        for s in a.scripts() {
+            if let Err(e) = kiwi_core::scripts::find(&env.paths.scripts_dir(), &s) {
+                problems.push(format!("{e:#}"));
+            }
+        }
         let named = match &a.meta.route {
             Some(r) => r.projects(),
             None => a.target_projects(&env.cfg, &serde_json::json!({})).unwrap_or_default(),

@@ -1,11 +1,12 @@
 //! Automations: list + form editor.
 
 use crate::app::{KiwiApp, Msg, Page};
-use crate::form::{parse_value, show_value, ActionRow, AutomationForm, ProjectsMode, QueryRow, ScheduleMode, TriggerKind, WEEKDAYS};
+use crate::form::{parse_value, show_value, AutomationForm, QueryRow, ScheduleMode, TriggerKind, WEEKDAYS};
+use crate::pages::mcp::McpModal;
 use crate::widgets::{self, card, section_title, settings_block, settings_row, settings_section, ERR};
 use eframe::egui::{self, ComboBox, RichText, TextEdit, Ui};
-use kiwi_core::automation::{Automation, Cleanup, IsolationMode, NoChanges, RouteRule, SessionMode};
-use kiwi_core::connector::{Connector, Field, ItemField, Preset, Registry};
+use kiwi_core::automation::Automation;
+use kiwi_core::connector::{Connector, Field};
 use kiwi_core::db::RunFilter;
 
 const MODELS: [(&str, &str); 5] = [("", "Default"), ("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku"), ("\u{0}custom", "Custom")];
@@ -18,10 +19,25 @@ impl KiwiApp {
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                 if widgets::primary_button(ui, "+ New automation").clicked() {
-                    self.edit_automation(None);
+                    self.automation_builder = true;
                 }
             });
         });
+        if self.automation_builder {
+            let open = self.claude_modal(
+                &ui.ctx().clone(),
+                &McpModal {
+                    id: "new-automation",
+                    title: "New automation",
+                    intro: "Ask Claude Code to make it. Claude writes the automation, picks the trigger, projects and \
+                            actions, dry-runs it and saves it disabled for you to check.",
+                    example: "Make a kiwi automation that fixes GitHub issues labelled claude in my webshop repo and opens a draft pull request",
+                },
+            );
+            if !open {
+                self.automation_builder = false;
+            }
+        }
 
         if self.automations.is_empty() && self.automation_errors.is_empty() {
             card(ui, |ui| {
@@ -181,13 +197,15 @@ impl KiwiApp {
 
     /// Inputs for declared fields, stored as `key = value` rows (lists as JSON
     /// arrays).
-    fn fields_editor(&mut self, ui: &mut Ui, salt: &str, c: &Connector, context: &str, fields: &[Field], rows: &mut Vec<QueryRow>) {
+    #[allow(clippy::too_many_arguments)]
+    fn fields_editor(&mut self, ui: &mut Ui, salt: &str, c: &Connector, context: &str, fields: &[Field], rows: &mut Vec<QueryRow>, first: bool) {
         for f in fields {
             if !rows.iter().any(|r| r.key == f.key) {
                 rows.push(QueryRow { key: f.key.clone(), value: String::new() });
             }
         }
-        for f in fields {
+        for (i, f) in fields.iter().enumerate() {
+            let first = first && i == 0;
             let options = if matches!(f.kind.as_str(), "select" | "multi") && (f.choices || !f.options.is_empty()) {
                 Some(self.field_options(c, context, f, rows))
             } else {
@@ -201,205 +219,11 @@ impl KiwiApp {
             // Text areas and pickable lists get the full width under their title.
             let wide = f.kind == "textarea" || (f.kind == "multi" && options.is_some());
             if wide {
-                settings_block(ui, false, &title, f.help.as_deref(), control);
+                settings_block(ui, first, &title, f.help.as_deref(), control);
             } else {
-                settings_row(ui, false, &title, f.help.as_deref(), control);
+                settings_row(ui, first, &title, f.help.as_deref(), control);
             }
         }
-    }
-
-    /// One list of actions (on_start / on_success / on_failure), picked from
-    /// the trigger connector's presets for this moment. Actions in the file
-    /// that match no preset are listed so they can be removed.
-    #[allow(clippy::too_many_arguments)]
-    fn actions_editor(&mut self, ui: &mut Ui, first: bool, title: &str, desc: &str, when: &str, rows: &mut Vec<ActionRow>, registry: &Registry, trigger_cid: Option<&str>) {
-        let trigger = trigger_cid.and_then(|id| registry.get(id)).cloned();
-        let presets: Vec<Preset> = trigger.as_ref().map(|c| c.manifest.presets.iter().filter(|p| p.when == when).cloned().collect()).unwrap_or_default();
-
-        // Which row, if any, each preset stands for.
-        let mut claimed: Vec<Option<usize>> = vec![];
-        if let Some(c) = &trigger {
-            for p in &presets {
-                let target = format!("{}.{}", c.id(), p.action);
-                let text_arg = c.manifest.actions.get(&p.action).and_then(|a| a.text_arg.as_deref());
-                let want = normalize_args(p.args.clone(), text_arg);
-                let hit = rows.iter().enumerate().position(|(i, r)| {
-                    !claimed.contains(&Some(i)) && r.target == target && crate::form::row_args(r).ok().map(|v| normalize_args(v, text_arg)) == Some(want.clone())
-                });
-                claimed.push(hit);
-            }
-        }
-
-        settings_block(ui, first, title, Some(desc), |ui| {
-            let p = widgets::pal(ui);
-            let mut remove = None;
-            for (i, row) in rows.iter().enumerate() {
-                let preset = claimed.iter().position(|c| *c == Some(i)).map(|pi| &presets[pi]);
-                egui::Frame::new().stroke(egui::Stroke::new(1.0, p.border)).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            match preset {
-                                Some(pr) => {
-                                    ui.label(&pr.label);
-                                    if let Some(text) = preset_preview(pr, trigger.as_ref()) {
-                                        ui.label(RichText::new(text).small().monospace().color(p.muted_fg));
-                                    }
-                                }
-                                None => {
-                                    ui.label(&row.target);
-                                    ui.label(RichText::new("Set in the automation file").small().color(p.muted_fg));
-                                }
-                            }
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("×").on_hover_text("Remove").clicked() {
-                                remove = Some(i);
-                            }
-                        });
-                    });
-                });
-                ui.add_space(6.0);
-            }
-            if let Some(i) = remove {
-                rows.remove(i);
-            }
-
-            let available: Vec<&Preset> = presets.iter().enumerate().filter(|(pi, _)| claimed[*pi].is_none()).map(|(_, pr)| pr).collect();
-            if trigger.is_none() {
-                ui.label(RichText::new("Actions act on the item that started the run, so they need a connector trigger.").small().color(p.muted_fg));
-            } else if presets.is_empty() {
-                ui.label(RichText::new("This connector has no actions for this moment.").small().color(p.muted_fg));
-            } else if !available.is_empty() {
-                let mut add = None;
-                ComboBox::from_id_salt(("add-action", when)).selected_text("+ Add action").width(300.0).show_ui(ui, |ui| {
-                    for pr in &available {
-                        if ui.selectable_label(false, &pr.label).clicked() {
-                            add = Some((*pr).clone());
-                        }
-                    }
-                });
-                if let (Some(pr), Some(c)) = (add, &trigger) {
-                    let map = [(format!("{}.{}", c.id(), pr.action), pr.args.clone())].into_iter().collect();
-                    rows.extend(crate::form::action_rows(&[map]));
-                }
-            }
-        });
-    }
-
-    /// "Map a field": pick an item field, then map its values to projects.
-    fn route_map_editor(&mut self, ui: &mut Ui, form: &mut AutomationForm, registry: &Registry, projects: &[String]) {
-        let connector_id = form.source.split('.').next().unwrap_or("").to_string();
-        let connector = (form.trigger == TriggerKind::Source).then(|| registry.get(&connector_id)).flatten().cloned();
-        let fields: Vec<ItemField> = connector.as_ref().map(|c| c.manifest.item_fields.clone()).unwrap_or_default();
-        if form.route_field.is_empty() {
-            if let Some(f) = fields.first() {
-                form.route_field = f.key.clone();
-            }
-        }
-
-        settings_row(ui, false, "Item field", Some("The field of each item that decides its project."), |ui| {
-            if fields.is_empty() {
-                ui.add(TextEdit::singleline(&mut form.route_field).hint_text("e.g. project_id").desired_width(200.0));
-            } else {
-                let current = fields.iter().find(|f| f.key == form.route_field).map(|f| f.label().to_string()).unwrap_or_else(|| form.route_field.clone());
-                ComboBox::from_id_salt("route-field").selected_text(current).width(200.0).show_ui(ui, |ui| {
-                    for f in &fields {
-                        ui.selectable_value(&mut form.route_field, f.key.clone(), f.label());
-                    }
-                });
-            }
-        });
-
-        // The field's values, from the connector, fetched once per (connector, field).
-        let has_choices = fields.iter().any(|f| f.key == form.route_field && f.choices);
-        let key = (connector_id.clone(), form.route_field.clone());
-        if has_choices && !self.choices.contains_key(&key) {
-            self.choices.insert(key.clone(), None);
-            if let (Some(c), Some(env)) = (connector.clone(), self.env.clone()) {
-                let (cid, field) = key.clone();
-                self.spawn(move || {
-                    let r = env.cfg.connector_config(&cid).and_then(|cfg| c.choices(&field, cfg)).map_err(|e| format!("{e:#}"));
-                    Msg::Choices(cid, field, r)
-                });
-            }
-        }
-        let choices: Option<Vec<kiwi_connector_sdk::Choice>> = match self.choices.get(&key) {
-            Some(Some(Ok(c))) => Some(c.clone()),
-            _ => None,
-        };
-        let field_label = fields.iter().find(|f| f.key == form.route_field).map(|f| f.label().to_string()).unwrap_or_else(|| "Value".into());
-
-        let mut refresh = false;
-        settings_block(ui, false, "Mapping", Some(&format!("{field_label} → project. Items are matched on the value; names are kept for display.")), |ui| {
-            match self.choices.get(&key) {
-                Some(None) if has_choices => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.weak(format!("Loading {}s…", field_label.to_lowercase()));
-                    });
-                }
-                Some(Some(Err(e))) => {
-                    ui.colored_label(ERR, RichText::new(format!("Couldn't load the list: {e}")).small());
-                }
-                _ => {}
-            }
-            let mut remove = None;
-            for (i, rule) in form.route_rules.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    match &choices {
-                        Some(list) => {
-                            let shown = rule.label.clone().filter(|l| !l.is_empty()).unwrap_or_else(|| if rule.value.is_empty() { format!("Choose a {}…", field_label.to_lowercase()) } else { rule.value.clone() });
-                            ComboBox::from_id_salt(("route-value", i)).selected_text(shown).width(260.0).show_ui(ui, |ui| {
-                                for c in list {
-                                    if ui.selectable_label(rule.value == c.value, &c.label).clicked() {
-                                        rule.value = c.value.clone();
-                                        rule.label = Some(c.label.clone());
-                                    }
-                                }
-                            });
-                        }
-                        None => {
-                            ui.add(TextEdit::singleline(&mut rule.value).hint_text("value").desired_width(260.0));
-                        }
-                    }
-                    ui.label("→");
-                    let shown = if rule.project.is_empty() { "Choose a project…".to_string() } else { rule.project.clone() };
-                    ComboBox::from_id_salt(("route-project", i)).selected_text(shown).width(200.0).show_ui(ui, |ui| {
-                        for p in projects {
-                            ui.selectable_value(&mut rule.project, p.clone(), p);
-                        }
-                    });
-                    if ui.small_button("×").on_hover_text("Remove").clicked() {
-                        remove = Some(i);
-                    }
-                });
-            }
-            if let Some(i) = remove {
-                form.route_rules.remove(i);
-            }
-            ui.horizontal(|ui| {
-                if ui.button("+ Add mapping").clicked() {
-                    form.route_rules.push(RouteRule::default());
-                }
-                if has_choices && ui.button("Reload list").clicked() {
-                    refresh = true;
-                }
-            });
-        });
-        if refresh {
-            self.choices.remove(&key);
-        }
-
-        settings_row(ui, false, "Other items", Some("Items whose value isn't mapped. Skipped items show up in Runs and run once you map them."), |ui| {
-            let shown = form.route_otherwise.clone().unwrap_or_else(|| "Skip them".into());
-            ComboBox::from_id_salt("route-otherwise").selected_text(shown).width(200.0).show_ui(ui, |ui| {
-                ui.selectable_value(&mut form.route_otherwise, None, "Skip them");
-                for p in projects {
-                    ui.selectable_value(&mut form.route_otherwise, Some(p.clone()), p);
-                }
-            });
-        });
     }
 
     pub fn page_automation_form(&mut self, ui: &mut Ui) {
@@ -409,7 +233,6 @@ impl KiwiApp {
         };
         let env = self.env.clone();
         let registry = env.as_ref().map(|e| e.registry.clone()).unwrap_or_default();
-        let project_names: Vec<String> = env.as_ref().map(|e| e.cfg.projects.keys().cloned().collect()).unwrap_or_default();
 
         // Header.
         let mut action: Option<&str> = None;
@@ -437,10 +260,6 @@ impl KiwiApp {
         if let Some(err) = &form.error {
             ui.colored_label(ERR, err);
         }
-        if form.is_new {
-            ui.add_space(8.0);
-            claude_hint(ui);
-        }
         ui.add_space(6.0);
 
         // General.
@@ -457,14 +276,20 @@ impl KiwiApp {
         });
 
         // When.
+        let source_connectors: Vec<Connector> = registry.connectors.iter().filter(|c| !c.manifest.provides.sources.is_empty()).cloned().collect();
         settings_section(ui, "When", |ui| {
             settings_row(ui, true, "Trigger", None, |ui| {
                 widgets::segmented(
                     ui,
                     &mut form.trigger,
-                    &[(TriggerKind::Manual, "Manually"), (TriggerKind::Schedule, "On a schedule"), (TriggerKind::Source, "Connector items")],
+                    &[(TriggerKind::Manual, "Manually"), (TriggerKind::Schedule, "On a schedule"), (TriggerKind::Source, "New items")],
                 );
             });
+            if form.trigger == TriggerKind::Source && form.source.is_empty() {
+                if let Some(c) = source_connectors.first() {
+                    form.source = format!("{}.{}", c.id(), c.manifest.provides.sources[0]);
+                }
+            }
             match form.trigger {
                 TriggerKind::Manual => {}
                 TriggerKind::Schedule => {
@@ -502,120 +327,29 @@ impl KiwiApp {
                             }
                         });
                     });
-                    settings_row(ui, false, "Catch up", Some("If the Mac was asleep at the scheduled time, run once on wake when it's at most this late."), |ui| {
-                        ui.add(TextEdit::singleline(&mut form.grace).hint_text("1h (default)").desired_width(120.0));
-                    });
                 }
                 TriggerKind::Source => {
-                    let sources: Vec<String> = registry
-                        .connectors
-                        .iter()
-                        .flat_map(|c| c.manifest.provides.sources.iter().map(move |s| format!("{}.{}", c.id(), s)))
-                        .collect();
-                    settings_row(ui, false, "Source", Some("The connector and source that produce items."), |ui| {
-                        ComboBox::from_id_salt("source")
-                            .selected_text(if form.source.is_empty() { "Choose…" } else { &form.source })
-                            .width(220.0)
-                            .show_ui(ui, |ui| {
-                                for s in &sources {
-                                    ui.selectable_value(&mut form.source, s.clone(), s);
+                    let current = form.source.split('.').next().unwrap_or("").to_string();
+                    settings_row(ui, false, "From", None, |ui| {
+                        let shown = registry.get(&current).map(connector_name).unwrap_or_else(|| if current.is_empty() { "Choose…".into() } else { current.clone() });
+                        ComboBox::from_id_salt("trigger-connector").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+                            for c in &source_connectors {
+                                if ui.selectable_label(current == c.id(), connector_name(c)).clicked() && current != c.id() {
+                                    form.source = format!("{}.{}", c.id(), c.manifest.provides.sources[0]);
+                                    form.query.clear();
                                 }
-                            });
-                    });
-                    // Declared query fields get a form; anything else stays editable as key = value.
-                    let (cid, source_name) = form.source.split_once('.').unwrap_or(("", ""));
-                    let declared = registry.get(cid).map(|c| (c.clone(), c.fields(&format!("source.{source_name}")).to_vec()));
-                    let declared_keys: Vec<String> = declared.as_ref().map(|(_, f)| f.iter().map(|f| f.key.clone()).collect()).unwrap_or_default();
-                    if let Some((c, fields)) = declared.as_ref().filter(|(_, f)| !f.is_empty()) {
-                        self.fields_editor(ui, "query", c, &format!("source.{source_name}"), fields, &mut form.query);
-                    }
-                    let (title, desc) = if declared_keys.is_empty() {
-                        ("Filter", "Passed to the connector, e.g. label = claude, repo = me/web.")
-                    } else {
-                        ("More filters", "Other keys passed to the connector as they are.")
-                    };
-                    settings_block(ui, false, title, Some(desc), |ui| {
-                        let mut remove = None;
-                        for (i, row) in form.query.iter_mut().enumerate() {
-                            if declared_keys.contains(&row.key) {
-                                continue;
                             }
-                            ui.horizontal(|ui| {
-                                ui.add(TextEdit::singleline(&mut row.key).hint_text("key").desired_width(140.0));
-                                ui.label("=");
-                                ui.add(TextEdit::singleline(&mut row.value).hint_text("value").desired_width(300.0));
-                                if ui.small_button("×").clicked() {
-                                    remove = Some(i);
-                                }
-                            });
-                        }
-                        if let Some(i) = remove {
-                            form.query.remove(i);
-                        }
-                        ui.add_space(4.0);
-                        if ui.add(egui::Button::new("+ Add filter").min_size(egui::vec2(120.0, 32.0))).clicked() {
-                            form.query.push(QueryRow { key: String::new(), value: String::new() });
-                        }
-                    });
-                    settings_row(ui, false, "Check every", Some("How often Kiwi asks the connector for new items."), |ui| {
-                        ui.add(TextEdit::singleline(&mut form.poll).hint_text("15m").desired_width(100.0));
-                    });
-                    settings_row(ui, false, "Existing items", Some("The first time, also run for items that already exist."), |ui| {
-                        widgets::toggle(ui, &mut form.backfill);
-                    });
-                    settings_row(ui, false, "Changed items", Some("Run again when an item changes."), |ui| {
-                        widgets::toggle(ui, &mut form.retrigger_on_change);
+                        });
                     });
                 }
-            }
-            if form.trigger != TriggerKind::Manual {
-                settings_row(ui, false, "Precheck", Some("Shell command run before each run. A non-zero exit skips the run."), |ui| {
-                    ui.add(TextEdit::singleline(&mut form.precheck).hint_text("optional, e.g. gh auth status").desired_width(300.0));
-                });
             }
         });
 
-        // Where.
-        settings_section(ui, "Where", |ui| {
-            let projects_desc = match form.projects_mode {
-                ProjectsMode::All => format!("Runs in every project ({}).", project_names.join(", ")),
-                ProjectsMode::Selected => "Runs in the projects you pick.".to_string(),
-                ProjectsMode::Map => "Each item goes to the project its value is mapped to.".to_string(),
-                ProjectsMode::Route => "Rendered per item; matches a project name or a project's GitHub repo.".to_string(),
-            };
-            settings_row(ui, true, "Projects", Some(&projects_desc), |ui| {
-                widgets::segmented(
-                    ui,
-                    &mut form.projects_mode,
-                    &[(ProjectsMode::All, "All"), (ProjectsMode::Selected, "Selected"), (ProjectsMode::Map, "Map a field"), (ProjectsMode::Route, "Template")],
-                );
-            });
-            match form.projects_mode {
-                ProjectsMode::All => {}
-                ProjectsMode::Selected => {
-                    settings_block(ui, false, "Selected projects", None, |ui| {
-                        if project_names.is_empty() {
-                            ui.weak("No projects yet — add one under Projects.");
-                        } else {
-                            // Keep projects that no longer exist visible so they can be removed.
-                            let mut options = project_names.clone();
-                            for s in &form.selected_projects {
-                                if !options.contains(s) {
-                                    options.push(s.clone());
-                                }
-                            }
-                            widgets::multi_select(ui, "projects", &mut form.selected_projects, &options, &mut form.project_search, "Select projects…");
-                        }
-                    });
-                }
-                ProjectsMode::Route => {
-                    settings_row(ui, false, "Route", None, |ui| {
-                        ui.add(TextEdit::singleline(&mut form.route).hint_text("{{ item.repo }}").desired_width(300.0));
-                    });
-                }
-                ProjectsMode::Map => self.route_map_editor(ui, &mut form, &registry, &project_names),
-            }
-        });
+        // The trigger connector's panel.
+        let trigger_connector = (form.trigger == TriggerKind::Source).then(|| registry.get(form.source.split('.').next().unwrap_or(""))).flatten().cloned();
+        if let Some(c) = &trigger_connector {
+            self.connector_panel(ui, &mut form, c);
+        }
 
         // Claude.
         settings_section(ui, "Claude", |ui| {
@@ -634,100 +368,6 @@ impl KiwiApp {
             settings_row(ui, false, "Budget", Some("Stop a run when it has spent this much. 0 means no limit."), |ui| {
                 ui.add(egui::DragValue::new(&mut form.budget).prefix("$").speed(0.1).range(0.0..=500.0).max_decimals(2));
             });
-            settings_row(ui, false, "Timeout", Some("Stop a run that takes longer than this."), |ui| {
-                ui.add(TextEdit::singleline(&mut form.timeout).hint_text("60m (default)").desired_width(120.0));
-            });
-            settings_row(ui, false, "Stall timeout", Some("Stop a run when Claude shows no activity for this long. off disables it."), |ui| {
-                ui.add(TextEdit::singleline(&mut form.stall_timeout).hint_text("15m (default)").desired_width(120.0));
-            });
-            settings_row(
-                ui,
-                false,
-                "Retries",
-                Some("Run a failed run again, waiting twice as long before each next try. Budget stops and pull request errors are not retried."),
-                |ui| {
-                    let suffix = if form.retries == 1 { " retry" } else { " retries" };
-                    ui.add(egui::DragValue::new(&mut form.retries).speed(0.05).range(0..=5).suffix(suffix));
-                    if form.retries > 0 {
-                        ui.label(RichText::new("after").weak());
-                        ui.add(TextEdit::singleline(&mut form.retry_delay).hint_text("1m").desired_width(70.0));
-                    }
-                },
-            );
-            settings_row(ui, false, "Isolation", Some("Strict runs the whole Claude process in a sandbox with a network proxy."), |ui| {
-                widgets::segmented(ui, &mut form.isolation, &[(IsolationMode::Standard, "Standard"), (IsolationMode::Strict, "Strict")]);
-            });
-            settings_row(ui, false, "Session", Some("Continue resumes the previous session in the same worktree."), |ui| {
-                widgets::segmented(ui, &mut form.session, &[(SessionMode::Fresh, "Fresh each run"), (SessionMode::Reuse, "Continue previous")]);
-            });
-            // Connectors that ship an MCP server, plus any already listed.
-            let mut tool_options: Vec<String> = registry.connectors.iter().filter(|c| c.mcp_file().is_some()).map(|c| c.id().to_string()).collect();
-            for u in &form.uses {
-                if !tool_options.contains(u) {
-                    tool_options.push(u.clone());
-                }
-            }
-            if !tool_options.is_empty() {
-                settings_block(
-                    ui,
-                    false,
-                    "Connector tools",
-                    Some("Let Claude use a connector's tools, e.g. GitHub to post its review on the pull request itself. Pushing and merging stay blocked."),
-                    |ui| {
-                        widgets::multi_select(ui, "uses", &mut form.uses, &tool_options, &mut form.uses_search, "None");
-                    },
-                );
-            }
-            settings_row(ui, false, "Custom tool allowlist", Some("Replace the default tools Claude may use."), |ui| {
-                widgets::toggle(ui, &mut form.custom_tools);
-            });
-            if form.custom_tools {
-                settings_block(ui, false, "Allowed tools", Some("One permission rule per line."), |ui| {
-                    widgets::lines_edit(ui, &mut form.allowed_tools, "Read\nEdit\nBash(pnpm test:*)", 6);
-                });
-            }
-            settings_block(ui, false, "Denied tools", Some("One permission rule per line."), |ui| {
-                widgets::lines_edit(ui, &mut form.denied_tools, "Bash(rm:*)", 2);
-            });
-            settings_block(ui, false, "Extra network domains", Some("Added to the global and project allowlists for this automation."), |ui| {
-                widgets::lines_edit(ui, &mut form.allowed_domains, "registry.npmjs.org", 2);
-            });
-            settings_block(ui, false, "Extra system prompt", None, |ui| {
-                ui.add(TextEdit::multiline(&mut form.system_prompt).desired_rows(2).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)));
-            });
-        });
-
-        // After.
-        settings_section(ui, "After the run", |ui| {
-            settings_row(
-                ui,
-                true,
-                "Pull request",
-                Some("Claude writes the title and description with the kiwi-pr skill; Kiwi pushes the branch and opens the PR with your gh login."),
-                |ui| {
-                    widgets::toggle(ui, &mut form.pull_request);
-                },
-            );
-            if form.pull_request {
-                settings_row(ui, false, "Open as draft", None, |ui| {
-                    widgets::toggle(ui, &mut form.pr_draft);
-                });
-            }
-            settings_row(ui, false, "No changes", Some("What a run counts as when Claude made no commits and left no changes."), |ui| {
-                widgets::segmented(ui, &mut form.no_changes, &[(NoChanges::Succeed, "Succeeded"), (NoChanges::Skip, "Skipped"), (NoChanges::Fail, "Failed")]);
-            });
-            settings_row(ui, false, "Worktree", Some("What to do with the run's worktree afterwards."), |ui| {
-                widgets::segmented(ui, &mut form.cleanup, &[(Cleanup::KeepIfChanged, "Keep if changed"), (Cleanup::Keep, "Always keep"), (Cleanup::Delete, "Delete")]);
-            });
-        });
-
-        // Actions.
-        settings_section(ui, "Actions", |ui| {
-            let trigger_cid = (form.trigger == TriggerKind::Source).then(|| form.source.split('.').next().unwrap_or("").to_string());
-            let tc = trigger_cid.as_deref();
-            self.actions_editor(ui, true, "When it starts", "After the precheck, before Claude starts, e.g. mark the task as in progress.", "start", &mut form.on_start, &registry, tc);
-            self.actions_editor(ui, false, "When it succeeds", "Steps only Kiwi can take after Claude finishes, e.g. comment the pull request link. To have Claude post its own result, ask for it in the prompt and turn on the connector's tools.", "success", &mut form.on_success, &registry, tc);
-            self.actions_editor(ui, false, "When it fails", "After the last attempt.", "failure", &mut form.on_failure, &registry, tc);
         });
 
         // Prompt.
@@ -751,6 +391,9 @@ impl KiwiApp {
                 });
             });
         });
+
+        // Everything else: with Claude, through the MCP.
+        finetune_section(ui, &form, trigger_connector.as_ref());
 
         // Recent runs.
         if !form.is_new {
@@ -786,6 +429,8 @@ impl KiwiApp {
             }
             Some(a @ ("save" | "run")) => {
                 let dir = env.as_ref().map(|e| e.paths.automations_dir()).unwrap_or_default();
+                let item_fields: Vec<String> = trigger_connector.as_ref().map(|c| c.manifest.item_fields.iter().map(|f| f.key.clone()).collect()).unwrap_or_default();
+                form.route_new_by_repo(&item_fields);
                 match form.save(&dir, path.as_deref()) {
                     Ok(name) => {
                         form.error = None;
@@ -795,6 +440,10 @@ impl KiwiApp {
                         self.refresh();
                         let new_path = path.clone().or_else(|| Some(dir.join(format!("{name}.md"))));
                         form.is_new = false;
+                        // The file now holds what was saved; keep it as the base.
+                        if let Ok(meta) = form.to_meta() {
+                            form.base = meta;
+                        }
                         self.page = Page::Automation(Some(name.clone()));
                         self.form = Some((new_path, form));
                         if a == "run" {
@@ -811,8 +460,78 @@ impl KiwiApp {
         }
         self.form = Some((path, form));
     }
+
+    /// The trigger connector's panel: which source, its primary filters and
+    /// how often to check. Other filters stay in the file as they are.
+    fn connector_panel(&mut self, ui: &mut Ui, form: &mut AutomationForm, c: &Connector) {
+        let cid = c.id().to_string();
+        let source_name = form.source.split_once('.').map(|(_, s)| s.to_string()).unwrap_or_default();
+        settings_section(ui, &connector_name(c), |ui| {
+            let sources = &c.manifest.provides.sources;
+            let label = |s: &str| c.manifest.sources.get(s).and_then(|i| i.label.clone()).unwrap_or_else(|| s.to_string());
+            if sources.len() > 1 {
+                settings_row(ui, true, "Source", None, |ui| {
+                    let mut chosen = source_name.clone();
+                    ComboBox::from_id_salt("source").selected_text(label(&chosen)).width(220.0).show_ui(ui, |ui| {
+                        for s in sources {
+                            ui.selectable_value(&mut chosen, s.clone(), label(s));
+                        }
+                    });
+                    if chosen != source_name {
+                        form.source = format!("{cid}.{chosen}");
+                        form.query.clear();
+                    }
+                });
+            }
+            let context = format!("source.{source_name}");
+            let fields = c.primary_fields(&context);
+            self.fields_editor(ui, "query", c, &context, &fields, &mut form.query, sources.len() <= 1);
+            settings_row(ui, fields.is_empty() && sources.len() <= 1, "Check every", Some("How often Kiwi asks for new items."), |ui| {
+                ui.add(TextEdit::singleline(&mut form.poll).hint_text("15m").desired_width(100.0));
+            });
+        });
+    }
 }
 
+/// A connector's name for people: `GitHub`, `Todoist`, `Linear`.
+fn connector_name(c: &Connector) -> String {
+    match c.id() {
+        "github" => "GitHub".into(),
+        id => {
+            let mut s = id.replace(['-', '_'], " ");
+            if let Some(f) = s.get(..1) {
+                s.replace_range(..1, &f.to_uppercase());
+            }
+            s
+        }
+    }
+}
+
+/// "Fine-tune this automation using the MCP": an example prompt for Claude
+/// Code, fitting this automation, to copy.
+fn finetune_section(ui: &mut Ui, form: &AutomationForm, connector: Option<&Connector>) {
+    let name = if form.name.trim().is_empty() { "my new".to_string() } else { format!("the \u{201c}{}\u{201d}", form.name.trim()) };
+    let what = match (form.trigger, connector.map(|c| c.id())) {
+        (TriggerKind::Source, Some("github")) => {
+            "label the issue in-progress when it starts, open a draft pull request, comment the link on the issue when it's done, and retry twice if it fails"
+        }
+        (TriggerKind::Source, Some("todoist")) => {
+            "run tasks from my Todoist project \u{201c}App\u{201d} in the app project, open a draft pull request, comment the link on the task and complete it when it's done"
+        }
+        (TriggerKind::Source, _) => "open a draft pull request and post a message to Slack with the link when it's done",
+        _ => "only run in the webshop project, open a draft pull request, and post a message to Slack with the link when it's done",
+    };
+    let example = format!("Change {name} Kiwi automation: {what}.");
+    settings_section(ui, "Fine-tune this automation using the MCP", |ui| {
+        settings_block(
+            ui,
+            true,
+            "Ask Claude Code",
+            Some("Projects, pull requests, actions on the item, scripts, skills, retries, timeouts and tool rules are set by Claude with Kiwi's tools."),
+            |ui| widgets::example_prompt(ui, &example),
+        );
+    });
+}
 
 /// The input for one declared field; `options` is set for select/multi
 /// fields that have options (`None` inside while loading).
@@ -904,53 +623,5 @@ fn field_input(ui: &mut Ui, id: egui::Id, f: &Field, value: &mut String, options
         _ => {
             ui.add(TextEdit::singleline(value).hint_text(placeholder).desired_width(300.0));
         }
-    }
-}
-
-/// On a new automation: point out that Claude Code can write it, through
-/// Kiwi's MCP server.
-fn claude_hint(ui: &mut Ui) {
-    const CMD: &str = "kiwi mcp install";
-    let p = widgets::pal(ui);
-    egui::Frame::new()
-        .fill(p.muted)
-        .corner_radius(8)
-        .inner_margin(egui::Margin::symmetric(14, 10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new("Let Claude write it").family(widgets::medium()));
-            ui.label(
-                RichText::new("Describe the automation to Claude Code, e.g. \u{201c}Create a Kiwi automation that reviews new pull requests in my webshop repo\u{201d}. Claude writes it, dry-runs it and saves it disabled.")
-                    .color(p.muted_fg),
-            );
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Give Claude Code Kiwi's tools once with").color(p.muted_fg));
-                ui.label(RichText::new(CMD).monospace());
-                if ui.small_button("Copy").clicked() {
-                    ui.ctx().copy_text(CMD.to_string());
-                }
-            });
-        });
-}
-
-/// Args in one shape for comparing: no args is `{}`, and a plain string is
-/// the action's text field.
-fn normalize_args(v: serde_json::Value, text_arg: Option<&str>) -> serde_json::Value {
-    match v {
-        serde_json::Value::Null => serde_json::json!({}),
-        serde_json::Value::String(s) => match text_arg {
-            Some(k) => serde_json::json!({ k: s }),
-            None => serde_json::Value::String(s),
-        },
-        other => other,
-    }
-}
-
-/// The text a preset posts, if it has one (its action's text field).
-fn preset_preview(p: &Preset, c: Option<&Connector>) -> Option<String> {
-    let key = c?.manifest.actions.get(&p.action)?.text_arg.as_deref()?;
-    match &p.args {
-        serde_json::Value::String(s) => Some(s.clone()),
-        v => v.get(key).and_then(|t| t.as_str()).map(String::from),
     }
 }
