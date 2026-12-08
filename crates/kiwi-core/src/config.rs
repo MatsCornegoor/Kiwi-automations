@@ -189,6 +189,9 @@ impl KiwiConfig {
             if !is_valid_name(name) {
                 bail!("project name `{name}` may only contain letters, digits, `-` and `_`");
             }
+            if name == crate::automation::NO_PROJECT {
+                bail!("`{name}` can't be a project name: `projects: none` means an automation without a project");
+            }
             p.source().with_context(|| format!("project `{name}`"))?;
         }
         if self.max_concurrent_runs == 0 {

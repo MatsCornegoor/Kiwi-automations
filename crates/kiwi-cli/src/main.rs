@@ -4,6 +4,7 @@ mod automations;
 mod init;
 mod connectors;
 mod mcp;
+mod mcp_dashboard;
 mod mcp_tools;
 mod pretty;
 mod runs;
@@ -101,6 +102,17 @@ enum McpCmd {
     Install,
     /// Print the `claude mcp add` command instead of running it.
     Command,
+    /// The server a run gets to publish its dashboard snapshot (started by kiwi).
+    #[command(hide = true)]
+    Dashboard {
+        #[arg(long)]
+        automation: String,
+        #[arg(long)]
+        run: String,
+        /// The kiwi root (runs don't inherit kiwi's environment).
+        #[arg(long)]
+        root: PathBuf,
+    },
 }
 
 fn main() {
@@ -157,6 +169,11 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{}", kiwi_core::mcp_setup::shell_command(&std::env::current_exe()?, &config_dir));
                 Ok(())
             }
+            McpCmd::Dashboard { automation, run, root } => mcp_dashboard::serve(mcp_dashboard::Ctx {
+                paths: kiwi_core::Paths::new(config_dir, root),
+                automation,
+                run_id: run,
+            }),
         },
         Cmd::Selftest { model, strict, keep } => selftest::run(&config_dir, &model, strict, keep),
     }

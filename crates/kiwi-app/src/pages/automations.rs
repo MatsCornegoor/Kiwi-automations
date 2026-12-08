@@ -56,6 +56,7 @@ impl KiwiApp {
         let mut run: Option<String> = None;
         let mut open: Option<String> = None;
         let mut open_run: Option<String> = None;
+        let mut open_dashboard: Option<String> = None;
         for a in &self.automations {
             let status = statuses.iter().find(|s| s.name == a.name);
             let last = db.as_ref().and_then(|db| {
@@ -110,8 +111,11 @@ impl KiwiApp {
                         if ui.button("Edit").clicked() {
                             open = Some(a.name.clone());
                         }
+                        if a.meta.dashboard.is_some() && ui.button("Dashboard").clicked() {
+                            open_dashboard = Some(a.name.clone());
+                        }
                         if let Some(r) = &last {
-                            if widgets::status_pill(ui, r.status).interact(egui::Sense::click()).on_hover_text(format!("Last run {}", widgets::ago(r.created_at))).clicked() {
+                            if widgets::status_tag(ui, r.status).interact(egui::Sense::click()).on_hover_text(format!("Last run {}", widgets::ago(r.created_at))).clicked() {
                                 open_run = Some(r.id.clone());
                             }
                         } else {
@@ -150,6 +154,9 @@ impl KiwiApp {
         }
         if let Some(name) = open {
             self.edit_automation(Some(name));
+        }
+        if let Some(name) = open_dashboard {
+            self.open_dashboard(&name);
         }
     }
 
@@ -236,8 +243,18 @@ impl KiwiApp {
 
         // Header.
         let mut action: Option<&str> = None;
+        // Opened from a dashboard: back returns there.
+        let from = self.form_from.clone();
+        let back_label = match &from {
+            Some(d) => self.automations.iter().find(|a| &a.name == d).and_then(|a| a.dashboard_title()).unwrap_or_else(|| d.clone()),
+            None => "Automations".to_string(),
+        };
+        let back_page = match &from {
+            Some(d) => Page::Dashboard(d.clone()),
+            None => Page::Automations,
+        };
         ui.horizontal(|ui| {
-            if widgets::back_link(ui, "Automations").clicked() {
+            if widgets::back_link(ui, &back_label).clicked() {
                 action = Some("back");
             }
         });
@@ -395,6 +412,12 @@ impl KiwiApp {
         // Everything else: with Claude, through the MCP.
         finetune_section(ui, &form, trigger_connector.as_ref());
 
+        // Lookup picks the dashboard's last run suggested.
+        if !form.is_new && self.automations.iter().any(|a| a.name == form.name && a.meta.dashboard.is_some()) {
+            let name = form.name.clone();
+            self.suggestions_section(ui, &name);
+        }
+
         // Recent runs.
         if !form.is_new {
             if let Some(db) = env.as_ref().and_then(|e| e.db().ok()) {
@@ -412,7 +435,8 @@ impl KiwiApp {
 
         match action {
             Some("back") => {
-                self.page = Page::Automations;
+                self.form_from = None;
+                self.page = back_page;
                 return;
             }
             Some("delete") => {
@@ -424,6 +448,7 @@ impl KiwiApp {
                     self.toast(format!("Deleted {}", form.name), false);
                 }
                 self.refresh();
+                self.form_from = None;
                 self.page = Page::Automations;
                 return;
             }

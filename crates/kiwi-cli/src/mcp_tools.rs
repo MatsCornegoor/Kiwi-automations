@@ -8,7 +8,7 @@ use kiwi_core::builtin::{self, AUTOMATION_GUIDE, CONNECTOR_GUIDE};
 use kiwi_core::config::{is_valid_name, ProjectConfig};
 use kiwi_core::connector::Connector;
 use kiwi_core::db::{Run, RunFilter, RunStatus};
-use kiwi_core::{config_edit, scripts, secret, skills};
+use kiwi_core::{config_edit, dashboard, lookup, scripts, secret, skills};
 use kiwi_engine::{login, Request};
 use kiwi_runner::Env;
 use serde_json::{json, Map, Value};
@@ -169,6 +169,26 @@ fn tools() -> Vec<Tool> {
             }), &["name"])),
         t("script_remove", "Delete a script. Refuses when automations use it unless `force`.",
             obj(json!({ "name": { "type": "string" }, "force": { "type": "boolean" } }), &["name"])),
+        // Dashboards.
+        t("dashboards_list", "Automations with a dashboard and their snapshots (newest first).", none()),
+        t("snapshot_get", "One dashboard snapshot: title, summary, the expanded body and the components it used. Leave out `run` for the latest.",
+            obj(json!({ "automation": { "type": "string" }, "run": { "type": "string" } }), &["automation"])),
+        t("primitives_list", "The primitives dashboard snapshots are built from, with their fields and the style tokens.", none()),
+        t("components_list", "The component library: Rhai components (`fn render(props)` returning nodes) every dashboard run can use.", none()),
+        t("component_get", "A library component's Rhai source.", obj(json!({ "name": { "type": "string" } }), &["name"])),
+        t("component_write", "Add or replace a library component. Only change the library when the user asks: runs can't, and existing snapshots keep their own copy. Start with a `//` comment describing it and its props; it must define `fn render(props)` returning a node or a list of nodes. Test it with component_test.",
+            obj(json!({ "name": { "type": "string" }, "source": { "type": "string" } }), &["name", "source"])),
+        t("component_promote", "Promote: copy a local component from a snapshot into the library.",
+            obj(json!({ "automation": { "type": "string" }, "run": { "type": "string" }, "name": { "type": "string" } }), &["automation", "run", "name"])),
+        t("component_test", "Render a component (from the library, or `source`) with sample props: an outline of the result, or its errors.",
+            obj(json!({ "name": { "type": "string" }, "source": { "type": "string" }, "props": { "type": "object" } }), &["name"])),
+        t("component_remove", "Delete a library component (snapshots that used it keep their copy).", obj(json!({ "name": { "type": "string" } }), &["name"])),
+        // Lookup tables.
+        t("lookups_list", "Lookup tables: small key → value tables (e.g. `teamleader-links`, repo → Teamleader task) that automations read as `lookups.<name>` when they list them in `lookups:`.", none()),
+        t("lookup_get", "A lookup table's rows.", obj(json!({ "table": { "type": "string" } }), &["table"])),
+        t("lookup_set", "Set one row of a lookup table (creates the table). `value` null removes the row. A value is usually an object with a `label` for display. Confirm with the user before changing rows they set.",
+            obj(json!({ "table": { "type": "string" }, "key": { "type": "string" }, "value": { "description": "Any JSON; null removes the row" }, "description": { "type": "string", "description": "Set the table's description" } }), &["table", "key"])),
+        t("lookup_remove", "Delete a whole lookup table.", obj(json!({ "table": { "type": "string" } }), &["table"])),
         // Connectors.
         t("connector_guide", "How to build a connector: the protocol, the manifest and the workflow with these tools. Read before connector_create.", none()),
         t("connectors_list", "Installed connectors with their sources, actions, skills and status.", none()),
@@ -329,6 +349,93 @@ pub fn call(config_dir: &Path, name: &str, a: &Value) -> Result<String> {
         "skill_write" => skill_write(&env, req(a, "name")?, &a["files"], &a["delete"]),
         "skill_remove" => skill_remove(&env, req(a, "name")?, flag(a, "force").unwrap_or(false)),
 
+        "dashboards_list" => {
+            let (all, _) = kiwi_core::automation::load_all(&env.paths.automations_dir());
+            let mut names: Vec<String> = all.iter().filter(|a| a.meta.dashboard.is_some()).map(|a| a.name.clone()).collect();
+            for n in dashboard::automations_with_snapshots(&env.paths) {
+                if !names.contains(&n) {
+                    names.push(n);
+                }
+            }
+            let out: Vec<Value> = names
+                .iter()
+                .map(|n| {
+                    let ids = dashboard::snapshot_ids(&env.paths, n);
+                    let latest = ids.first().and_then(|id| dashboard::load(&env.paths, n, id).ok());
+                    json!({
+                        "automation": n,
+                        "title": all.iter().find(|a| &a.name == n).and_then(|a| a.dashboard_title()),
+                        "snapshots": ids,
+                        "latest": latest.map(|s| json!({ "run": s.run_id, "title": s.title, "summary": s.summary })),
+                    })
+                })
+                .collect();
+            pretty(&json!(out))
+        }
+        "snapshot_get" => {
+            let automation = req(a, "automation")?;
+            let run = match a["run"].as_str() {
+                Some(r) => r.to_string(),
+                None => dashboard::snapshot_ids(&env.paths, automation).into_iter().next().with_context(|| format!("`{automation}` has no snapshots"))?,
+            };
+            pretty(&serde_json::to_value(dashboard::load(&env.paths, automation, &run)?)?)
+        }
+        "primitives_list" => Ok(crate::mcp_dashboard::primitives_text()),
+        "components_list" => pretty(&json!(dashboard::library(&env.paths.components_dir())
+            .into_iter()
+            .map(|c| json!({ "name": c.name, "description": c.description }))
+            .collect::<Vec<_>>())),
+        "component_get" => {
+            let n = req(a, "name")?;
+            dashboard::library_source(&env.paths.components_dir(), n).with_context(|| format!("no component `{n}` in the library"))
+        }
+        "component_write" => {
+            let n = req(a, "name")?;
+            let p = dashboard::write_library(&env.paths.components_dir(), n, req(a, "source")?)?;
+            Ok(format!("wrote {}", p.display()))
+        }
+        "component_promote" => {
+            let snap = dashboard::load(&env.paths, req(a, "automation")?, req(a, "run")?)?;
+            let n = req(a, "name")?;
+            let c = snap.components.get(n).with_context(|| format!("the snapshot has no component `{n}`"))?;
+            let p = dashboard::write_library(&env.paths.components_dir(), n, &c.source)?;
+            Ok(format!("promoted `{n}` ({}) to {}", c.origin, p.display()))
+        }
+        "component_test" => match dashboard::render_component(&env.paths.components_dir(), req(a, "name")?, a["source"].as_str(), a.get("props").cloned().unwrap_or(json!({}))) {
+            Ok(nodes) => Ok(dashboard::outline(&nodes)),
+            Err(errors) => bail!("- {}", errors.join("\n- ")),
+        },
+        "component_remove" => {
+            dashboard::remove_library(&env.paths.components_dir(), req(a, "name")?)?;
+            Ok("removed".into())
+        }
+        "lookups_list" => {
+            let dir = env.paths.lookups_dir();
+            pretty(&json!(lookup::list(&dir)
+                .into_iter()
+                .map(|n| {
+                    let t = lookup::load(&dir, &n).unwrap_or_default();
+                    json!({ "table": n, "description": t.description, "rows": t.rows.len() })
+                })
+                .collect::<Vec<_>>()))
+        }
+        "lookup_get" => pretty(&serde_json::to_value(lookup::load(&env.paths.lookups_dir(), req(a, "table")?)?)?),
+        "lookup_set" => {
+            let dir = env.paths.lookups_dir();
+            let table = req(a, "table")?;
+            let value = a.get("value").cloned().filter(|v| !v.is_null());
+            lookup::set(&dir, table, req(a, "key")?, value)?;
+            if let Some(d) = a["description"].as_str() {
+                let mut t = lookup::load(&dir, table)?;
+                t.description = Some(d.to_string()).filter(|d| !d.trim().is_empty());
+                lookup::save(&dir, table, &t)?;
+            }
+            Ok("saved".into())
+        }
+        "lookup_remove" => {
+            lookup::remove(&env.paths.lookups_dir(), req(a, "table")?)?;
+            Ok("removed".into())
+        }
         "scripts_list" => scripts_list(&env),
         "script_get" => {
             let sc = scripts::find(&env.paths.scripts_dir(), req(a, "name")?)?;
@@ -1404,6 +1511,24 @@ mod tests {
         assert!(call(&cfg, "scripts_list", &json!({})).unwrap().contains("\"rel\""));
         assert!(call(&cfg, "script_remove", &json!({ "name": "echo" })).is_err());
         assert!(call(&cfg, "skill_remove", &json!({ "name": "notes" })).is_err());
+    }
+
+    #[test]
+    fn dashboards_components_and_lookups() {
+        let (_d, cfg) = setup();
+        let src = "// A KPI tile: label, n\nfn render(props) { #{ type: \"stat\", label: props.label, value: props.n } }";
+        call(&cfg, "component_write", &json!({ "name": "kpi", "source": src })).unwrap();
+        assert!(call(&cfg, "components_list", &json!({})).unwrap().contains("A KPI tile"));
+        assert_eq!(call(&cfg, "component_test", &json!({ "name": "kpi", "props": { "label": "Hours", "n": 3 } })).unwrap(), "stat Hours · 3\n");
+        assert!(call(&cfg, "component_test", &json!({ "name": "kpi", "props": { "label": [1] } })).is_err());
+        assert!(call(&cfg, "primitives_list", &json!({})).unwrap().contains("lookup_pick"));
+
+        call(&cfg, "lookup_set", &json!({ "table": "links", "key": "app", "value": { "label": "2933 › Dev" }, "description": "repo → task" })).unwrap();
+        assert!(call(&cfg, "lookups_list", &json!({})).unwrap().contains("\"rows\": 1"));
+        assert!(call(&cfg, "lookup_get", &json!({ "table": "links" })).unwrap().contains("2933"));
+        call(&cfg, "lookup_set", &json!({ "table": "links", "key": "app", "value": null })).unwrap();
+        assert!(!call(&cfg, "lookup_get", &json!({ "table": "links" })).unwrap().contains("2933"));
+        assert_eq!(call(&cfg, "dashboards_list", &json!({})).unwrap().trim(), "[]");
     }
 
     #[test]

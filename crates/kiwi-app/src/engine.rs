@@ -52,6 +52,13 @@ impl EngineHandle {
         }
     }
 
+    pub fn run_item(&self, automation: &str, item: kiwi_connector_sdk::Item) -> Result<Vec<String>> {
+        match self {
+            EngineHandle::Local(e) => e.run_item(automation, item),
+            EngineHandle::Remote(s) => Ok(Self::ids(kiwi_engine::request(s, &Request::RunItem { automation: automation.into(), item })?)),
+        }
+    }
+
     pub fn rerun(&self, run: &str) -> Result<Vec<String>> {
         match self {
             EngineHandle::Local(e) => e.rerun(run),

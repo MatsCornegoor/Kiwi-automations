@@ -4,7 +4,7 @@
 use crate::engine::EngineHandle;
 use crate::events::Timeline;
 use crate::form::AutomationForm;
-use crate::pages::{connectors::ConnectorsState, projects::ProjectForm, settings::SettingsState};
+use crate::pages::{connectors::ConnectorsState, dashboards::DashboardsState, projects::ProjectForm, settings::SettingsState};
 use crate::widgets::{self, ERR, WARN};
 use eframe::egui::{self, RichText};
 use kiwi_core::automation::{self, Automation};
@@ -26,6 +26,7 @@ pub enum Page {
     Automation(Option<String>),
     Runs,
     Run(String),
+    Dashboard(String),
     Connectors,
     Projects,
     Mcp,
@@ -88,6 +89,8 @@ pub struct KiwiApp {
     last_refresh: Option<Instant>,
 
     pub form: Option<(Option<PathBuf>, AutomationForm)>,
+    /// The dashboard the automation editor was opened from: back returns there.
+    pub form_from: Option<String>,
     /// The "New automation" dialog is open.
     pub automation_builder: bool,
     /// Whether Claude Code has Kiwi's MCP server, and when that was checked.
@@ -96,6 +99,7 @@ pub struct KiwiApp {
     pub connectors: ConnectorsState,
     pub project_form: Option<ProjectForm>,
     pub settings: SettingsState,
+    pub dashboards: DashboardsState,
 
     toasts: Vec<(String, bool, Instant)>,
     pub tx: Sender<Msg>,
@@ -161,12 +165,14 @@ impl KiwiApp {
             runs_filter: RunsFilter::default(),
             last_refresh: None,
             form: None,
+            form_from: None,
             automation_builder: false,
             mcp_registered: None,
             run_view: None,
             connectors: ConnectorsState::default(),
             project_form: None,
             settings: SettingsState::default(),
+            dashboards: DashboardsState::default(),
             toasts: vec![],
             tx,
             rx,
@@ -218,6 +224,7 @@ impl KiwiApp {
                 let id = if arg == "latest" { self.runs.first().map(|r| r.id.clone()).unwrap_or_default() } else { arg.to_string() };
                 self.open_run(&id);
             }
+            "dashboard" => self.open_dashboard(arg),
             "connectors" => self.page = Page::Connectors,
             "connector" => {
                 self.page = Page::Connectors;
@@ -293,7 +300,16 @@ impl KiwiApp {
             },
             None => self.form = Some((None, AutomationForm::new_default())),
         }
+        self.form_from = None;
         self.page = Page::Automation(name);
+    }
+
+    /// Edit a dashboard's automation; the editor's back link returns to the dashboard.
+    pub fn edit_dashboard_automation(&mut self, name: &str) {
+        self.edit_automation(Some(name.to_string()));
+        if matches!(self.page, Page::Automation(_)) {
+            self.form_from = Some(name.to_string());
+        }
     }
 
     pub fn open_run(&mut self, id: &str) {
@@ -400,14 +416,13 @@ impl KiwiApp {
         ui.horizontal(|ui| {
             let p = widgets::pal(ui);
             let (rect, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
-            ui.painter().rect_filled(rect, 6.0, p.primary);
             let logo = self.logo.get_or_insert_with(|| {
                 let size = 64;
                 let img = egui::ColorImage::from_rgba_unmultiplied([size, size], &crate::icon::logo(size as u32));
                 ui.ctx().load_texture("kiwi-logo", img, egui::TextureOptions::LINEAR)
             });
             let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-            ui.painter().image(logo.id(), rect.shrink(3.0), uv, p.primary_fg);
+            ui.painter().image(logo.id(), rect.expand(3.0), uv, p.fg);
             ui.label(RichText::new("Kiwi").size(16.0).family(widgets::semibold()));
             if std::env::var("KIWI_DEV").is_ok() {
                 widgets::pill(ui, "DEV", WARN);
@@ -426,7 +441,7 @@ impl KiwiApp {
         ];
         for (icon, label, page, badge) in items {
             let selected = match (&self.page, &page) {
-                (Page::Automation(_), Page::Automations) | (Page::Run(_), Page::Runs) => true,
+                (Page::Automation(_) | Page::Dashboard(_), Page::Automations) | (Page::Run(_), Page::Runs) => true,
                 (a, b) => a == b,
             };
             if widgets::nav_item(ui, Some(icon), label, &badge, selected).clicked() {
@@ -613,6 +628,7 @@ impl eframe::App for KiwiApp {
                             Page::Automation(_) => self.page_automation_form(ui),
                             Page::Runs => self.page_runs(ui),
                             Page::Run(_) => self.page_run(ui),
+                            Page::Dashboard(name) => self.page_dashboard(ui, &name),
                             Page::Connectors => self.page_connectors(ui),
                             Page::Projects => self.page_projects(ui),
                             Page::Mcp => self.page_mcp(ui),

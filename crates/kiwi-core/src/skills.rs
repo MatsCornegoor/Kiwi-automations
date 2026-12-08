@@ -11,10 +11,10 @@ pub struct BundledSkill {
     pub files: &'static [(&'static str, &'static str)],
 }
 
-pub const BUNDLED: &[BundledSkill] = &[BundledSkill {
-    name: "kiwi-pr",
-    files: &[("SKILL.md", include_str!("../../../skills/kiwi-pr/SKILL.md"))],
-}];
+pub const BUNDLED: &[BundledSkill] = &[
+    BundledSkill { name: "kiwi-pr", files: &[("SKILL.md", include_str!("../../../skills/kiwi-pr/SKILL.md"))] },
+    BundledSkill { name: "kiwi-dashboard", files: &[("SKILL.md", include_str!("../../../skills/kiwi-dashboard/SKILL.md"))] },
+];
 
 pub fn bundled(name: &str) -> Option<&'static BundledSkill> {
     BUNDLED.iter().find(|s| s.name == name)

@@ -22,6 +22,9 @@ pub struct Invocation {
     pub prompt: String,
     pub settings_file: PathBuf,
     pub mcp_file: Option<PathBuf>,
+    /// Load the claude.ai connectors of the signed-in account (off: only
+    /// `mcp_file` servers load, via `--strict-mcp-config`).
+    pub claude_ai_connectors: bool,
     pub model: Option<String>,
     pub max_budget_usd: Option<f64>,
     pub append_system_prompt: Option<String>,
@@ -75,8 +78,10 @@ impl Invocation {
             "project,local".into(),
             "--permission-mode".into(),
             "dontAsk".into(),
-            "--strict-mcp-config".into(),
         ];
+        if !self.claude_ai_connectors {
+            a.push("--strict-mcp-config".into());
+        }
         if let Some(m) = &self.mcp_file {
             a.push("--mcp-config".into());
             a.push(m.to_string_lossy().into_owned());
@@ -310,6 +315,7 @@ mod tests {
             prompt: "hi".into(),
             settings_file: dir.join("s.json"),
             mcp_file: None,
+            claude_ai_connectors: false,
             model: None,
             max_budget_usd: None,
             append_system_prompt: None,
@@ -364,6 +370,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'"#,
             prompt: "hi".into(),
             settings_file: "/r/settings.json".into(),
             mcp_file: Some("/r/mcp.json".into()),
+            claude_ai_connectors: false,
             model: Some("sonnet".into()),
             max_budget_usd: Some(1.5),
             append_system_prompt: None,

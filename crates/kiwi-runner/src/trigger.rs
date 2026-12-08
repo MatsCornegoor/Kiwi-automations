@@ -122,7 +122,7 @@ pub fn collect(env: &Env, db: &Db, a: &Automation, opts: &CollectOpts) -> Result
             if opts.project.as_deref().is_some_and(|p| p != project) {
                 continue;
             }
-            if !env.cfg.projects.contains_key(&project) {
+            if project != kiwi_core::automation::NO_PROJECT && !env.cfg.projects.contains_key(&project) {
                 tracing::warn!(automation = %a.name, %project, "unknown project in automation; skipping");
                 continue;
             }
@@ -135,6 +135,20 @@ pub fn collect(env: &Env, db: &Db, a: &Automation, opts: &CollectOpts) -> Result
         }
     }
     Ok(requests)
+}
+
+/// Requests for one given item (a dashboard action's input), fanned out
+/// over the automation's projects like a fetched item.
+pub fn requests_for_item(env: &Env, a: &Automation, item: Item, trigger: &str) -> Result<Vec<RunRequest>> {
+    let mut fields = item.fields.clone();
+    fields.insert("id".into(), item.id.clone().into());
+    let ctx = json!({ "item": fields });
+    let projects = a.target_projects(&env.cfg, &ctx)?;
+    anyhow::ensure!(!projects.is_empty(), "no project matched this item for `{}`", a.name);
+    Ok(projects
+        .into_iter()
+        .map(|project| RunRequest { automation: a.clone(), project, item: Some(item.clone()), trigger: trigger.into() })
+        .collect())
 }
 
 /// An item no route matched: it isn't marked seen, so it runs once a route

@@ -183,7 +183,7 @@ impl KiwiApp {
         }
         ui.horizontal(|ui| {
             ui.label(RichText::new(&run.id).size(22.0).family(widgets::semibold()));
-            widgets::status_pill(ui, run.status);
+            widgets::status_tag(ui, run.status);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if run.project != "-" && widgets::primary_button(ui, "Rerun").clicked() {
                     action = Some("rerun");
