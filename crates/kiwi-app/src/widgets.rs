@@ -187,22 +187,39 @@ pub fn status_color(s: RunStatus) -> Color32 {
 }
 
 /// shadcn "outline" badge with a coloured dot. Painted directly so it looks
-/// the same in any parent layout.
+/// the same in any parent layout. Compact, for tables and next to text; next
+/// to buttons use [`tag`].
 pub fn pill(ui: &mut Ui, text: &str, color: Color32) -> egui::Response {
+    pill_sized(ui, text, color, 22.0)
+}
+
+/// A [`pill`] as tall as a button, for rows that hold buttons or dropdowns.
+pub fn tag(ui: &mut Ui, text: &str, color: Color32) -> egui::Response {
+    let h = ui.spacing().interact_size.y;
+    pill_sized(ui, text, color, h)
+}
+
+fn pill_sized(ui: &mut Ui, text: &str, color: Color32, h: f32) -> egui::Response {
     let p = pal(ui);
-    let font = egui::FontId::new(12.0, medium());
+    let font = egui::FontId::new(if h > 26.0 { 13.0 } else { 12.0 }, medium());
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, p.fg);
-    let size = egui::vec2(galley.size().x + 28.0, 22.0);
+    let pad = if h > 26.0 { 14.0 } else { 12.0 };
+    let size = egui::vec2(galley.size().x + pad + 16.0, h);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
     let painter = ui.painter();
-    painter.rect_stroke(rect, 11.0, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-    painter.circle_filled(egui::pos2(rect.left() + 12.0, rect.center().y), 3.0, color);
-    painter.galley(egui::pos2(rect.left() + 20.0, rect.center().y - galley.size().y / 2.0), galley, p.fg);
+    painter.rect_stroke(rect, h / 2.0, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    painter.circle_filled(egui::pos2(rect.left() + pad, rect.center().y), 3.0, color);
+    painter.galley(egui::pos2(rect.left() + pad + 8.0, rect.center().y - galley.size().y / 2.0), galley, p.fg);
     resp
 }
 
 pub fn status_pill(ui: &mut Ui, s: RunStatus) -> egui::Response {
     pill(ui, s.as_str(), status_color(s))
+}
+
+/// [`status_pill`] as tall as a button.
+pub fn status_tag(ui: &mut Ui, s: RunStatus) -> egui::Response {
+    tag(ui, s.as_str(), status_color(s))
 }
 
 /// shadcn "secondary" badge.

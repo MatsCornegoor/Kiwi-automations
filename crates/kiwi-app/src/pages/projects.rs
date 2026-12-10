@@ -109,7 +109,7 @@ impl KiwiApp {
                             runs_for = Some(name.clone());
                         }
                         if env.paths.mirror(name).join("HEAD").exists() {
-                            widgets::pill(ui, "mirrored", OK);
+                            widgets::tag(ui, "mirrored", OK);
                         } else {
                             ui.weak("not mirrored yet");
                         }

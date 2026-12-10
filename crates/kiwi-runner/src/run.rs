@@ -57,6 +57,14 @@ changed. Commit your work with git when you are done (do not push). Tools outsid
 network access outside the allowlist are blocked — if something is blocked, work around it or explain \
 what you needed in your final message. End with a short summary of what you did.";
 
+/// The system prompt for runs of a project-less automation.
+pub const SYSTEM_PROMPT_NO_PROJECT: &str = "You are running unattended, started by the kiwi automation runner. \
+No human is watching and nobody can answer questions: make reasonable decisions and state assumptions \
+in your final message. You are in an empty working folder, not a git repository; only files in this \
+folder can be changed, and it is removed after the run. Tools outside your allowlist and network access \
+outside the allowlist are blocked — if something is blocked, work around it or explain what you needed \
+in your final message. End with a short summary of what you did.";
+
 /// What a run's branch changes compared to its base, for actions and templates.
 #[derive(Debug, Clone, Default)]
 pub struct Changes {
@@ -119,13 +127,30 @@ pub fn context_with(env: &Env, req: &RunRequest, run: &Run, actions: &Outputs, c
         item.insert("id".into(), i.id.clone().into());
         item.insert("rev".into(), i.rev.clone().into());
     }
-    json!({
-        "automation": { "name": req.automation.name, "trigger": req.trigger },
-        "project": {
+    // A project-less run has no project: `project.name` renders empty.
+    let project = if req.automation.is_project_less() {
+        json!({})
+    } else {
+        json!({
             "name": req.project,
             "base": project.map(|p| p.base.clone()),
             "repo": project.and_then(|p| p.repo.clone()),
-        },
+        })
+    };
+    let lookups: Map<String, Value> = req
+        .automation
+        .meta
+        .lookups
+        .iter()
+        .map(|name| {
+            let rows = kiwi_core::lookup::load(&env.paths.lookups_dir(), name).map(|t| t.rows).unwrap_or_default();
+            (name.clone(), serde_json::to_value(rows).unwrap_or(Value::Null))
+        })
+        .collect();
+    json!({
+        "automation": { "name": req.automation.name, "trigger": req.trigger },
+        "project": project,
+        "lookups": lookups,
         "item": item,
         "run": {
             "id": run.id,
@@ -213,6 +238,29 @@ pub fn execute(env: &Env, req: &RunRequest, mut run: Run) -> Result<Run> {
         log.line(format!("failed: {e:#}"));
     }
 
+    // An automation with a dashboard must publish a snapshot; only a
+    // succeeded run's snapshot is kept.
+    if req.automation.meta.dashboard.is_some() {
+        let name = &req.automation.name;
+        if run.status == RunStatus::Succeeded {
+            match kiwi_core::dashboard::finalize(&env.paths, name, &run.id) {
+                Ok(true) => log.line("dashboard snapshot saved"),
+                Ok(false) => {
+                    run.status = RunStatus::Failed;
+                    run.reason = Some("no dashboard snapshot was published (snapshot_publish)".into());
+                    log.line("failed: no dashboard snapshot was published");
+                }
+                Err(e) => {
+                    run.status = RunStatus::Failed;
+                    run.reason = Some(format!("saving the dashboard snapshot: {e:#}"));
+                    log.line(format!("failed: saving the dashboard snapshot: {e:#}"));
+                }
+            }
+        } else {
+            kiwi_core::dashboard::discard_draft(&env.paths, name, &run.id);
+        }
+    }
+
     if run.status == RunStatus::Failed && retryable {
         if let Some(delay) = req.automation.retry_delay(run.attempt, &run.id) {
             let at = Local::now() + chrono::Duration::from_std(delay).unwrap_or_default();
@@ -238,7 +286,7 @@ pub fn execute(env: &Env, req: &RunRequest, mut run: Run) -> Result<Run> {
         };
         let base = env.cfg.projects.get(&req.project).map(|p| p.base.clone()).unwrap_or_default();
         let changes = match run.worktree.as_deref().map(Path::new).filter(|w| w.exists()) {
-            Some(wt) if !specs.is_empty() => changes(wt, &base),
+            Some(wt) if !specs.is_empty() && !req.automation.is_project_less() => changes(wt, &base),
             _ => Changes::default(),
         };
         let errors = run_actions(env, req, &run, &specs, &mut log, &mut outputs, &changes);
@@ -341,7 +389,8 @@ fn execute_inner(
     outputs: &mut Outputs,
 ) -> Result<()> {
     let a = &req.automation;
-    let project = env.cfg.project(&req.project)?.clone();
+    let project_less = a.is_project_less();
+    let project = if project_less { None } else { Some(env.cfg.project(&req.project)?.clone()) };
     let paths = &env.paths;
     let run_dir = paths.run_dir(&run.id);
     std::fs::create_dir_all(&run_dir)?;
@@ -355,6 +404,9 @@ fn execute_inner(
     }
     if let Some(s) = a.meta.skill.as_deref().filter(|s| !s.contains(':')) {
         kiwi_skills.push(s.to_string());
+    }
+    if a.meta.dashboard.is_some() {
+        kiwi_skills.push(kiwi_core::automation::DASHBOARD_SKILL.to_string());
     }
 
     // 1. precheck
@@ -378,16 +430,26 @@ fn execute_inner(
         }
     }
 
-    // 2. mirror + worktree (or reuse the previous session's worktree)
-    let mirror = paths.mirror(&req.project);
-    log.line(format!("fetching mirror {}", mirror.display()));
-    git::ensure_mirror(&mirror, &project.source()?)?;
-
+    // 2. mirror + worktree (or reuse the previous session's worktree); a
+    // project-less run gets an empty folder instead.
     let mut session = Session::New(claude::uuid_v4());
     let mut fresh_worktree = true;
-    let mut worktree = paths.worktree(&req.project, &run.id);
-    let mut branch = format!("kiwi/{}/{}", a.name, run.id);
-    if a.meta.session == SessionMode::Reuse {
+    let (mirror, mut worktree, mut branch) = match &project {
+        Some(project) => {
+            let mirror = paths.mirror(&req.project);
+            log.line(format!("fetching mirror {}", mirror.display()));
+            git::ensure_mirror(&mirror, &project.source()?)?;
+            (mirror, paths.worktree(&req.project, &run.id), format!("kiwi/{}/{}", a.name, run.id))
+        }
+        None => {
+            let dir = paths.workdir(&run.id);
+            log.line(format!("project-less run in {}", dir.display()));
+            std::fs::create_dir_all(&dir)?;
+            fresh_worktree = false;
+            (dir.clone(), dir, String::new())
+        }
+    };
+    if a.meta.session == SessionMode::Reuse && project.is_some() {
         if let Some(prev) = db.last_session(&a.name, &req.project)? {
             let prev_wt = prev.worktree.as_deref().map(PathBuf::from);
             if let (Some(sid), Some(wt), Some(br)) = (prev.session_id.clone(), prev_wt, prev.branch.clone()) {
@@ -401,11 +463,11 @@ fn execute_inner(
             }
         }
     }
-    if fresh_worktree {
+    if let (true, Some(project)) = (fresh_worktree, &project) {
         log.line(format!("creating worktree {} on {branch} from origin/{}", worktree.display(), project.base));
         git::worktree_add(&mirror, &worktree, &branch, &project.base)?;
     }
-    run.branch = Some(branch.clone());
+    run.branch = (!branch.is_empty()).then(|| branch.clone());
     run.worktree = Some(worktree.to_string_lossy().into_owned());
     db.update_run(run)?;
 
@@ -413,12 +475,14 @@ fn execute_inner(
     let mut connector_ids = a.connectors();
     connector_ids.retain(|p| env.registry.get(p).is_some() || a.meta.uses.contains(p));
     let mut domains: Vec<String> = a.meta.claude.allowed_domains.clone();
-    domains.extend(project.allowed_domains.iter().cloned());
+    if let Some(p) = &project {
+        domains.extend(p.allowed_domains.iter().cloned());
+    }
     for id in &a.meta.uses {
         let p = env.registry.require(id)?;
         domains.extend(p.manifest.network.allowed_domains.iter().cloned());
     }
-    let (mcp_file, mcp_servers, mcp_hosts) = write_mcp(env, a, &run_dir)?;
+    let (mcp_file, mcp_servers, mcp_hosts) = write_mcp(env, a, &run.id, &run_dir)?;
     // The rendered mcp.json holds connector credentials and is only read when
     // Claude starts: remove it once Claude exits, or on any earlier error.
     let mcp_guard = RemoveOnDrop(mcp_file.clone());
@@ -429,7 +493,7 @@ fn execute_inner(
         mirror: &mirror,
         run_dir: &run_dir,
         global: &env.cfg.isolation,
-        allowed_tools: a.allowed_tools(),
+        allowed_tools: a.allowed_tools().into_iter().chain(a.claude_ai_tools()).collect(),
         denied_tools: a.meta.claude.denied_tools.clone(),
         allowed_domains: domains.clone(),
         mcp_servers,
@@ -465,7 +529,7 @@ fn execute_inner(
 
     // 4. setup script
     if fresh_worktree {
-        if let Some(setup) = &project.setup {
+        if let Some(setup) = project.as_ref().and_then(|p| p.setup.as_ref()) {
             log.line(format!("setup: {setup}"));
             let out = sh(&worktree, setup, wrapper.as_ref(), Duration::from_secs(30 * 60), &run_dir.join("setup.log"), &extra_env).context("setup script")?;
             if !out.trim().is_empty() {
@@ -508,7 +572,7 @@ fn execute_inner(
     if pr.is_some() {
         excludes.push("/.kiwi/".into());
     }
-    if !excludes.is_empty() {
+    if !excludes.is_empty() && project.is_some() {
         git::exclude(&mirror, &excludes)?;
         log.line(format!("installed skills: {}", excludes.len()));
     }
@@ -520,7 +584,7 @@ fn execute_inner(
         let name = skill.split_once(':').map(|(_, s)| s).unwrap_or(skill);
         prompt = format!("Use the `{name}` skill for this task.\n\n{prompt}");
     }
-    if pr.is_some() {
+    if let (Some(_), Some(project)) = (&pr, &project) {
         let related = req.item.as_ref().and_then(|i| i.str("url")).map(|u| format!(" Related item: {u}.")).unwrap_or_default();
         prompt.push_str(&format!(
             "\n\n---\nWhen the task is done, use the `kiwi-pr` skill to write the pull request title and description to \
@@ -528,21 +592,29 @@ fn execute_inner(
             project.base
         ));
     }
+    if let Some(title) = a.dashboard_title() {
+        prompt.push_str(&format!(
+            "\n\n---\nPublish the result as a snapshot of the `{title}` dashboard: use the `{}` skill and the \
+             `snapshot_publish` tool. The run fails without a published snapshot.",
+            kiwi_core::automation::DASHBOARD_SKILL
+        ));
+    }
     std::fs::write(run_dir.join("prompt.md"), &prompt)?;
     let settings_file = run_dir.join("settings.json");
     std::fs::write(&settings_file, serde_json::to_string_pretty(&isolation::settings(&spec))?)?;
 
     // 7. claude
+    let spec_tools: Vec<String> = a.allowed_tools().into_iter().chain(a.claude_ai_tools()).collect();
     let claude_bin = claude::find_claude(env.cfg.claude_bin.as_deref())?;
     let token = match &env.cfg.claude_token {
         Some(t) => Some(kiwi_core::secret::resolve(t).context("claude_token")?),
         None => None,
     };
-    let mut system = SYSTEM_PROMPT.to_string();
+    let mut system = if project_less { SYSTEM_PROMPT_NO_PROJECT } else { SYSTEM_PROMPT }.to_string();
     system.push_str(&format!(
         "\n\nTools you may use (everything else is denied): {}. Bash rules match the start of the command, \
          so run allowed commands one at a time instead of chaining them with && or ;.",
-        a.allowed_tools().join(", ")
+        spec_tools.join(", ")
     ));
     if let Some(extra) = &a.meta.claude.append_system_prompt {
         system.push_str("\n\n");
@@ -554,6 +626,7 @@ fn execute_inner(
         prompt,
         settings_file,
         mcp_file,
+        claude_ai_connectors: !a.meta.claude_ai_connectors.is_empty(),
         model: a.meta.claude.model.clone(),
         max_budget_usd: a.meta.claude.max_budget_usd,
         append_system_prompt: Some(system),
@@ -594,6 +667,15 @@ fn execute_inner(
     ));
 
     // 8. outcome
+    let Some(project) = project else {
+        // No git: the run succeeded when Claude did.
+        if out.succeeded() {
+            run.status = RunStatus::Succeeded;
+        } else {
+            claude_failed(run, &out, a, retryable);
+        }
+        return Ok(());
+    };
     let mut dirty = match &start_state {
         Some(before) => git::uncommitted_state(&worktree).map(|now| &now != before).unwrap_or(false),
         None => git::is_dirty(&worktree).unwrap_or(false),
@@ -631,19 +713,7 @@ fn execute_inner(
     } else if out.succeeded() {
         run.status = RunStatus::Succeeded;
     } else {
-        run.status = RunStatus::Failed;
-        if out.subtype.as_deref().is_some_and(|s| s.contains("budget")) {
-            *retryable = false;
-        }
-        run.reason = Some(if out.stalled {
-            format!("stalled: no output from Claude for {}", humanize(a.stall_timeout().unwrap_or_default()))
-        } else if out.timed_out {
-            format!("timed out after {}", humanize(a.timeout()))
-        } else if out.result.is_none() {
-            format!("claude exited without a result: {}", out.stderr_tail.lines().last().unwrap_or("no output"))
-        } else {
-            format!("claude reported an error ({})", out.subtype.clone().unwrap_or_default())
-        });
+        claude_failed(run, &out, a, retryable);
     }
 
     // Never push to a protected branch (`protected_branches`, the base branch).
@@ -706,6 +776,23 @@ fn execute_inner(
     Ok(())
 }
 
+/// Record a run whose Claude session failed.
+fn claude_failed(run: &mut Run, out: &claude::Outcome, a: &Automation, retryable: &mut bool) {
+    run.status = RunStatus::Failed;
+    if out.subtype.as_deref().is_some_and(|s| s.contains("budget")) {
+        *retryable = false;
+    }
+    run.reason = Some(if out.stalled {
+        format!("stalled: no output from Claude for {}", humanize(a.stall_timeout().unwrap_or_default()))
+    } else if out.timed_out {
+        format!("timed out after {}", humanize(a.timeout()))
+    } else if out.result.is_none() {
+        format!("claude exited without a result: {}", out.stderr_tail.lines().last().unwrap_or("no output"))
+    } else {
+        format!("claude reported an error ({})", out.subtype.clone().unwrap_or_default())
+    });
+}
+
 fn humanize(d: Duration) -> String {
     let s = d.as_secs();
     if s < 60 || !s.is_multiple_of(60) {
@@ -717,8 +804,22 @@ fn humanize(d: Duration) -> String {
 
 /// Merge the MCP configs of used connectors into the run's mcp.json. Returns
 /// the file, the server names and the hosts of HTTP servers.
-fn write_mcp(env: &Env, a: &Automation, run_dir: &Path) -> Result<(Option<PathBuf>, Vec<String>, Vec<String>)> {
+fn write_mcp(env: &Env, a: &Automation, run_id: &str, run_dir: &Path) -> Result<(Option<PathBuf>, Vec<String>, Vec<String>)> {
     let mut servers = Map::new();
+    if a.meta.dashboard.is_some() {
+        let p = &env.paths;
+        servers.insert(
+            DASHBOARD_SERVER.into(),
+            json!({
+                "type": "stdio",
+                "command": kiwi_exe().to_string_lossy(),
+                "args": [
+                    "--config-dir", p.config_dir.to_string_lossy(), "mcp", "dashboard",
+                    "--automation", a.name, "--run", run_id, "--root", p.root.to_string_lossy(),
+                ],
+            }),
+        );
+    }
     for id in &a.meta.uses {
         let p = env.registry.require(id)?;
         let Some(file) = p.mcp_file() else { continue };
@@ -751,6 +852,20 @@ fn write_mcp(env: &Env, a: &Automation, run_dir: &Path) -> Result<(Option<PathBu
     std::fs::write(&file, serde_json::to_string_pretty(&json!({ "mcpServers": servers }))?)?;
     restrict_file(&file);
     Ok((Some(file), names, hosts))
+}
+
+/// The in-run MCP server for dashboard snapshots (`kiwi mcp dashboard`).
+pub const DASHBOARD_SERVER: &str = "kiwi_dashboard";
+
+/// The `kiwi` CLI: `$KIWI_BIN`, else next to this executable, else on PATH.
+pub fn kiwi_exe() -> PathBuf {
+    if let Some(p) = std::env::var_os("KIWI_BIN").map(PathBuf::from) {
+        return p;
+    }
+    match std::env::current_exe() {
+        Ok(exe) => kiwi_core::mcp_setup::kiwi_exe_near(&exe),
+        Err(_) => PathBuf::from("kiwi"),
+    }
 }
 
 /// Removes a file when dropped.
@@ -839,7 +954,12 @@ fn run_actions(
         })();
         match res {
             Ok(v) => {
-                log.line(format!("action {}.{} ok {}", spec.connector, spec.action, if v.is_null() { String::new() } else { v.to_string() }));
+                let shown = if v.is_null() { String::new() } else { v.to_string() };
+                let shown = match shown.char_indices().nth(400) {
+                    Some((i, _)) => format!("{}… ({} KB)", &shown[..i], shown.len() / 1024),
+                    None => shown,
+                };
+                log.line(format!("action {}.{} ok {shown}", spec.connector, spec.action));
                 record_output(outputs, &spec.connector, &spec.action, v);
             }
             Err(e) => {
@@ -877,6 +997,15 @@ fn run_script(env: &Env, run: &Run, name: &str, args: &Value, ctx: &Value) -> Re
 
 fn cleanup(env: &Env, req: &RunRequest, run: &Run, log: &mut RunLog) -> Result<()> {
     let Some(wt) = run.worktree.as_deref().map(PathBuf::from) else { return Ok(()) };
+    if req.automation.is_project_less() {
+        // Nothing in the folder is kept unless asked: results live in the
+        // run's result, actions and snapshot.
+        if req.automation.meta.cleanup != Cleanup::Keep {
+            std::fs::remove_dir_all(&wt)?;
+            log.line(format!("removed {}", wt.display()));
+        }
+        return Ok(());
+    }
     // A reused session keeps its worktree.
     if req.automation.meta.session == SessionMode::Reuse && run.session_id.is_some() {
         return Ok(());

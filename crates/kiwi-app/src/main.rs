@@ -9,6 +9,7 @@
 //! (used by the dev build to check pages).
 
 mod app;
+mod dashview;
 mod engine;
 mod events;
 mod form;

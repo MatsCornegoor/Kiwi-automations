@@ -51,6 +51,18 @@ impl Paths {
     pub fn scripts_dir(&self) -> PathBuf {
         self.config_dir.join("scripts")
     }
+    /// The component library: `<name>.rhai` files dashboards can use.
+    pub fn components_dir(&self) -> PathBuf {
+        self.config_dir.join("components")
+    }
+    /// Lookup tables: `<name>.json`, edited in the app or through MCP.
+    pub fn lookups_dir(&self) -> PathBuf {
+        self.config_dir.join("lookups")
+    }
+    /// Snapshots per automation: `<automation>/<run-id>.json`.
+    pub fn dashboards_dir(&self) -> PathBuf {
+        self.root.join("dashboards")
+    }
     pub fn repos_dir(&self) -> PathBuf {
         self.root.join("repos")
     }
@@ -62,6 +74,10 @@ impl Paths {
     }
     pub fn worktree(&self, project: &str, run_id: &str) -> PathBuf {
         self.worktrees_dir().join(project).join(run_id)
+    }
+    /// The empty working folder of a project-less run.
+    pub fn workdir(&self, run_id: &str) -> PathBuf {
+        self.root.join("work").join(run_id)
     }
     pub fn runs_dir(&self) -> PathBuf {
         self.root.join("runs")
@@ -108,7 +124,10 @@ impl Paths {
             self.connectors_dir(),
             self.skills_dir(),
             self.scripts_dir(),
+            self.components_dir(),
+            self.lookups_dir(),
             self.root.clone(),
+            self.dashboards_dir(),
             self.repos_dir(),
             self.worktrees_dir(),
             self.runs_dir(),

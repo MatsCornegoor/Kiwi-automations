@@ -8,6 +8,8 @@ pub mod mcp_setup;
 pub mod db;
 pub mod paths;
 pub mod connector;
+pub mod dashboard;
+pub mod lookup;
 pub mod schedule;
 pub mod scripts;
 pub mod secret;

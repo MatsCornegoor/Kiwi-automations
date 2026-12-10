@@ -92,6 +92,8 @@ pub enum Request {
     },
     /// Re-run a previous run.
     Rerun { run: String },
+    /// Run an automation for one given item (a dashboard action).
+    RunItem { automation: String, item: kiwi_connector_sdk::Item },
     /// Pause or resume scheduling (manual runs still work).
     Pause { paused: bool },
 }
@@ -343,6 +345,15 @@ impl Core {
         Ok(ids)
     }
 
+    async fn run_item(&self, automation: &str, item: kiwi_connector_sdk::Item) -> Result<Vec<String>> {
+        let env = self.env()?;
+        let a = automation::find(&env.paths.automations_dir(), automation)?;
+        let reqs = kiwi_runner::trigger::requests_for_item(&env, &a, item, "action")?;
+        let ids = self.dispatch(env, reqs).await?;
+        let _ = self.tick_status_only().await;
+        Ok(ids)
+    }
+
     async fn rerun(&self, run: &str) -> Result<Vec<String>> {
         let env = self.env()?;
         let db = env.db()?;
@@ -381,6 +392,7 @@ impl Core {
                 json!({ "ok": true, "runs": self.trigger(&automation, opts).await? })
             }
             Request::Rerun { run } => json!({ "ok": true, "runs": self.rerun(&run).await? }),
+            Request::RunItem { automation, item } => json!({ "ok": true, "runs": self.run_item(&automation, item).await? }),
             Request::Pause { paused } => {
                 self.paused.store(paused, Ordering::Relaxed);
                 json!({ "ok": true, "paused": paused })
@@ -486,6 +498,10 @@ impl Engine {
 
     pub fn rerun(&self, run: &str) -> Result<Vec<String>> {
         self.rt.block_on(self.core.rerun(run))
+    }
+
+    pub fn run_item(&self, automation: &str, item: kiwi_connector_sdk::Item) -> Result<Vec<String>> {
+        self.rt.block_on(self.core.run_item(automation, item))
     }
 
     pub fn set_paused(&self, paused: bool) {

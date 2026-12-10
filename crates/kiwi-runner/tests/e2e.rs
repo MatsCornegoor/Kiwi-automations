@@ -330,3 +330,70 @@ fn writes_a_readable_transcript() {
     let md = std::fs::read_to_string(env.paths.transcript_file(&run.id)).unwrap();
     assert!(md.contains("Do demo work.") && md.contains("Nothing to do here.") && md.contains("## Result: success"), "{md}");
 }
+
+const FAKE_CLAUDE_NO_PROJECT: &str = r#"#!/bin/sh
+printf '%s\n' "$@" > "$PWD/../../args.txt"
+pwd > "$PWD/../../pwd.txt"
+echo "notes" > notes.md
+echo '{"type":"system","subtype":"init","session_id":"11111111-2222-4333-8444-555555555555"}'
+echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.01,"num_turns":1,"result":"Summarised.","session_id":"11111111-2222-4333-8444-555555555555"}'
+"#;
+
+#[test]
+fn project_less_run_works_in_an_empty_folder() {
+    let (dir, env, _) = setup("keep", "");
+    with_claude(&dir, FAKE_CLAUDE_NO_PROJECT);
+    let path = env.paths.automations_dir().join("weekly.md");
+    std::fs::write(&path, "---\nname: weekly\nprojects: none\n---\nProject: {{ project.name }}.\n").unwrap();
+    let a = Automation::load(&path).unwrap();
+    let run = run_once(&env, &a);
+
+    assert_eq!(run.status, RunStatus::Succeeded, "reason: {:?}", run.reason);
+    assert_eq!(run.project, kiwi_core::automation::NO_PROJECT);
+    assert!(run.branch.is_none());
+    assert!(!run.changed);
+    let root = std::fs::canonicalize(dir.path()).unwrap().join("root");
+    let pwd = std::fs::read_to_string(root.join("pwd.txt")).unwrap();
+    assert!(pwd.trim().ends_with(&format!("work/{}", run.id)), "{pwd}");
+    assert!(!Path::new(pwd.trim()).exists(), "the folder is removed after the run");
+    let args = std::fs::read_to_string(root.join("args.txt")).unwrap();
+    assert!(args.contains("empty working folder"), "{args}");
+    assert!(args.contains("Project: ."), "no project name in the prompt: {args}");
+    // No mirror was made.
+    assert!(!root.join("repos/-.git").exists());
+}
+
+const FAKE_CLAUDE_MCP: &str = r#"#!/bin/sh
+# Save the MCP config (it is removed after the run).
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--mcp-config" ]; then cp "$a" "$PWD/../../mcp-copy.json"; fi
+  prev="$a"
+done
+printf '%s\n' "$@" > "$PWD/../../args.txt"
+echo '{"type":"system","subtype":"init","session_id":"11111111-2222-4333-8444-555555555555"}'
+echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.01,"num_turns":1,"result":"Forgot to publish.","session_id":"11111111-2222-4333-8444-555555555555"}'
+"#;
+
+#[test]
+fn dashboard_run_without_a_snapshot_fails() {
+    let (dir, env, _) = setup("keep", "");
+    with_claude(&dir, FAKE_CLAUDE_MCP);
+    let path = env.paths.automations_dir().join("weekly.md");
+    std::fs::write(&path, "---\nname: weekly\nprojects: none\ndashboard:\n  title: Weekly\nclaude_ai_connectors:\n  Google Calendar: [list_events]\n---\nGo.\n").unwrap();
+    let a = Automation::load(&path).unwrap();
+    let run = run_once(&env, &a);
+
+    assert_eq!(run.status, RunStatus::Failed);
+    assert!(run.reason.as_deref().unwrap().contains("no dashboard snapshot"), "{:?}", run.reason);
+    let root = std::fs::canonicalize(dir.path()).unwrap().join("root");
+    let mcp: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join("mcp-copy.json")).unwrap()).unwrap();
+    let server = &mcp["mcpServers"]["kiwi_dashboard"];
+    let args: Vec<String> = serde_json::from_value(server["args"].clone()).unwrap();
+    assert!(args.windows(2).any(|w| w == ["--run", run.id.as_str()]), "{args:?}");
+    assert!(args.windows(2).any(|w| w[0] == "--automation" && w[1] == "weekly"), "{args:?}");
+    let cli = std::fs::read_to_string(root.join("args.txt")).unwrap();
+    assert!(cli.contains("Weekly"), "the prompt names the dashboard");
+    assert!(!cli.contains("--strict-mcp-config"), "claude.ai connectors need the account's servers");
+    assert!(kiwi_core::dashboard::snapshot_ids(&env.paths, "weekly").is_empty());
+}

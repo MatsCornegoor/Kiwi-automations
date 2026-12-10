@@ -50,6 +50,17 @@ pub struct Meta {
     pub skill: Option<String>,
     #[serde(default)]
     pub claude: ClaudeOpts,
+    /// Connectors of the user's claude.ai account the run may use, with the
+    /// tools allowed per connector: `{ "Google Calendar": [list_events] }`.
+    #[serde(default)]
+    pub claude_ai_connectors: BTreeMap<String, Vec<String>>,
+    /// Lookup tables handed to the prompt and actions as `lookups.<name>`,
+    /// read when the run starts.
+    #[serde(default)]
+    pub lookups: Vec<String>,
+    /// Runs publish a snapshot to this automation's dashboard.
+    #[serde(default)]
+    pub dashboard: Option<DashboardOpts>,
     #[serde(default)]
     pub isolation: IsolationMode,
     /// Push the branch to the project's remote when the run made commits.
@@ -106,6 +117,14 @@ pub struct Trigger {
     pub backfill: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DashboardOpts {
+    /// The dashboard's name in the app (default: the automation's name).
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PullRequest {
@@ -150,6 +169,22 @@ pub const DEFAULT_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from
 
 /// The skill used for pull requests.
 pub const PR_SKILL: &str = "kiwi-pr";
+/// Bundled skill for runs that publish a dashboard snapshot.
+pub const DASHBOARD_SKILL: &str = "kiwi-dashboard";
+
+/// The MCP server name Claude Code gives a claude.ai connector:
+/// `Google Calendar` → `claude_ai_Google_Calendar`.
+pub fn claude_ai_server(name: &str) -> String {
+    let name = name.trim().strip_prefix("claude.ai ").unwrap_or(name.trim());
+    let clean: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    format!("claude_ai_{clean}")
+}
+
+/// `projects: none`: the automation runs in an empty folder, not a project.
+pub const PROJECTS_NONE: &str = "none";
+
+/// The project recorded for runs of a project-less automation.
+pub const NO_PROJECT: &str = "none";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -455,7 +490,22 @@ impl Automation {
             humantime::parse_duration(d).context("retry.delay")?;
         }
         if self.meta.projects.is_none() && self.meta.route.is_none() {
-            bail!("set `projects` (list or \"*\") or `route`");
+            bail!("set `projects` (list, \"*\" or `none`) or `route`");
+        }
+        if self.is_project_less() {
+            let m = &self.meta;
+            if m.route.is_some() {
+                bail!("`projects: none` can't be combined with `route`");
+            }
+            if m.pull_request.is_some() || m.push {
+                bail!("`projects: none` runs have no git repo: remove `pull_request` and `push`");
+            }
+            if m.no_changes != NoChanges::Succeed {
+                bail!("`projects: none` runs have no git repo: remove `no_changes`");
+            }
+            if m.session == SessionMode::Reuse {
+                bail!("`projects: none` runs always start a fresh session: remove `session: reuse`");
+            }
         }
         if let Some(Route::Map(m)) = &self.meta.route {
             if m.field.trim().is_empty() {
@@ -468,6 +518,20 @@ impl Automation {
                 if r.value.trim().is_empty() || r.project.trim().is_empty() {
                     bail!("every route.map rule needs a `value` and a `project`");
                 }
+            }
+        }
+        if let Some(l) = self.meta.lookups.iter().find(|l| !is_valid_name(l)) {
+            bail!("lookups: `{l}` is not a lookup table name");
+        }
+        for (name, tools) in &self.meta.claude_ai_connectors {
+            if name.trim().is_empty() {
+                bail!("claude_ai_connectors: a connector name is empty");
+            }
+            if tools.is_empty() {
+                bail!("claude_ai_connectors.{name}: list the tools the run may use, e.g. [list_events]");
+            }
+            if let Some(t) = tools.iter().find(|t| t.is_empty() || !t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')) {
+                bail!("claude_ai_connectors.{name}: `{t}` is not a tool name");
             }
         }
         self.on_start()?;
@@ -595,6 +659,29 @@ impl Automation {
             .unwrap_or_else(|| DEFAULT_ALLOWED_TOOLS.iter().map(|s| s.to_string()).collect())
     }
 
+    /// Full tool names of the allowed claude.ai connector tools, e.g.
+    /// `mcp__claude_ai_Google_Calendar__list_events`.
+    pub fn claude_ai_tools(&self) -> Vec<String> {
+        self.meta
+            .claude_ai_connectors
+            .iter()
+            .flat_map(|(name, tools)| {
+                let server = claude_ai_server(name);
+                tools.iter().map(move |t| format!("mcp__{server}__{t}"))
+            })
+            .collect()
+    }
+
+    /// The dashboard's name in the app.
+    pub fn dashboard_title(&self) -> Option<String> {
+        self.meta.dashboard.as_ref().map(|d| d.title.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| self.name.clone()))
+    }
+
+    /// `projects: none`: runs work in an empty folder without git.
+    pub fn is_project_less(&self) -> bool {
+        self.meta.route.is_none() && matches!(&self.meta.projects, Some(ProjectSel::One(s)) if s == PROJECTS_NONE)
+    }
+
     /// Resolve the projects an item should run in.
     pub fn target_projects(&self, cfg: &KiwiConfig, item_ctx: &Value) -> Result<Vec<String>> {
         if let Some(Route::Map(m)) = &self.meta.route {
@@ -619,6 +706,7 @@ impl Automation {
             return Ok(matches);
         }
         match &self.meta.projects {
+            Some(ProjectSel::One(s)) if s == PROJECTS_NONE => Ok(vec![NO_PROJECT.to_string()]),
             Some(ProjectSel::One(s)) if s == "*" => Ok(cfg.projects.keys().cloned().collect()),
             Some(ProjectSel::One(s)) => Ok(vec![s.clone()]),
             Some(ProjectSel::List(l)) => Ok(l.clone()),
@@ -826,6 +914,9 @@ impl Default for Meta {
             uses: vec![],
             skill: None,
             claude: ClaudeOpts::default(),
+            claude_ai_connectors: BTreeMap::new(),
+            dashboard: None,
+            lookups: vec![],
             isolation: IsolationMode::Standard,
             push: false,
             autocommit: true,
@@ -922,6 +1013,17 @@ pub fn to_markdown(meta: &Meta, prompt: &str) -> String {
     if !cm.is_empty() {
         m.insert(s("claude"), Y::Mapping(cm));
     }
+    if !meta.lookups.is_empty() {
+        m.insert(s("lookups"), Y::Sequence(meta.lookups.iter().map(|l| s(l)).collect()));
+    }
+    if let Some(d) = &meta.dashboard {
+        let mut dm = Mapping::new();
+        opt(&mut dm, "title", &d.title);
+        m.insert(s("dashboard"), Y::Mapping(dm));
+    }
+    if !meta.claude_ai_connectors.is_empty() {
+        m.insert(s("claude_ai_connectors"), serde_yaml::to_value(&meta.claude_ai_connectors).unwrap_or(Y::Null));
+    }
     if meta.isolation != IsolationMode::Standard {
         m.insert(s("isolation"), kebab(&meta.isolation));
     }
@@ -991,6 +1093,31 @@ mod form_tests {
         assert_eq!(a.prompt.trim(), "Fix {{ item.title }}");
         // Defaults are omitted.
         assert!(!text.contains("cleanup") && !text.contains("session") && !text.contains("autocommit"));
+    }
+
+    #[test]
+    fn claude_ai_connectors() {
+        let text = "---\nprojects: none\nclaude_ai_connectors:\n  Google Calendar: [list_events]\n---\nGo\n";
+        let a = Automation::parse(Path::new("w.md"), text).unwrap();
+        assert_eq!(a.claude_ai_tools(), ["mcp__claude_ai_Google_Calendar__list_events"]);
+        let back = Automation::parse(Path::new("w.md"), &to_markdown(&a.meta, &a.prompt)).unwrap();
+        assert_eq!(back.claude_ai_tools(), a.claude_ai_tools());
+        assert!(Automation::parse(Path::new("w.md"), &text.replace("[list_events]", "[]")).is_err());
+        assert!(Automation::parse(Path::new("w.md"), &text.replace("[list_events]", "[\"*\"]")).is_err());
+        assert_eq!(claude_ai_server("claude.ai Google Calendar"), "claude_ai_Google_Calendar");
+    }
+
+    #[test]
+    fn project_less() {
+        let text = "---\ntrigger:\n  schedule: weekly mon 08:00\nprojects: none\n---\nSummarise last week\n";
+        let a = Automation::parse(Path::new("w.md"), text).unwrap();
+        assert!(a.is_project_less());
+        let cfg = KiwiConfig::parse("[projects.app]\npath = \"/a\"\n").unwrap();
+        assert_eq!(a.target_projects(&cfg, &serde_json::json!({})).unwrap(), [NO_PROJECT]);
+        for bad in ["pull_request: {}\n", "push: true\n", "no_changes: fail\n", "session: reuse\n"] {
+            let t = text.replace("projects: none\n", &format!("projects: none\n{bad}"));
+            assert!(Automation::parse(Path::new("w.md"), &t).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -18,7 +18,7 @@ trigger:
                                      #   weekly fri 17:00 | "0 9 * * 1-5" | "RRULE:FREQ=WEEKLY;BYDAY=TU"
   backfill: true                     # first poll also runs existing items
 retrigger: never                     # never | on-change (item rev changed)
-projects: [webshop, api]             # or "*", or a `route` (see "Routing items to projects")
+projects: [webshop, api]             # or "*", `none` (see "Automations without a project"), or a `route`
 precheck: "gh auth status"           # non-zero exit → run recorded as skipped
 missed_run_grace: 2h                 # after sleep: fire the latest missed occurrence once if within grace
 session: fresh                       # fresh | reuse (resume the previous session in its worktree)
@@ -33,6 +33,11 @@ claude:
   denied_tools: []
   allowed_domains: ["registry.npmjs.org"]
   append_system_prompt: "Prefer small diffs."
+claude_ai_connectors:                # claude.ai connectors of the user's account, tool by tool
+  Google Calendar: [list_events]
+dashboard:                           # every run publishes a snapshot to this dashboard
+  title: Weekly report
+lookups: [teamleader-links]          # lookup tables, read when the run starts, as lookups.<name>
 isolation: standard                  # standard | strict (macOS Seatbelt around the whole process)
 autocommit: true                     # commit what Claude left uncommitted
 push: true                           # push the branch to the project's remote if it has commits
@@ -62,13 +67,42 @@ Templates can use:
 - `run.id`, `branch`, `worktree`, `status`, `changed`, `pushed`, `result`, `cost_usd`, `attempt`, `retry_of` and `pr_url`.
 - After the run: `run.commits`, `run.changed_files` and `run.diff_stat`.
 - `actions.<connector>.<action>.*`: results of actions that already ran. The prompt sees `on_start` results; `on_success` and `on_failure` see everything before them.
+- `lookups.<name>`: the rows of each table in `lookups:` (`lookups["teamleader-links"]` for names with `-`).
 - `automation.name` and `now`.
+- The `tojson` filter turns a value into JSON, e.g. `{{ item.entries | tojson }}`.
 
 The `query` and action args are checked against the fields the connector declares (`connector_get` shows them under `sources` and `actions`). Use `connector_choices` with `context: "source.<name>"` or `"action.<name>"` to fill select fields by name, for example Todoist labels or GitHub repos.
 
 Runs never write to protected branches (`protected_branches` in kiwi.toml, plus each project's base branch). Kiwi pushes only the run's own `kiwi/<automation>/<id>` branch, and Claude can't push or merge itself, so `pull_request` is the way to get work onto GitHub.
 
 The Kiwi app's editor shows only the basics: name, description, enabled, the trigger, the trigger connector's main filters (the fields it marks `primary`) with how often to check, the model, the budget and the prompt. Everything else (projects and routing, pull requests, actions, connector tools, skills, script actions, other filters, timeouts, retries, isolation, session, tool lists, network domains, system prompt, precheck, no_changes, cleanup) is set here, in the file; the app keeps those values when it saves. When the user asks to change one of these, use these tools.
+
+## Automations without a project
+
+`projects: none` runs in an empty folder: no repo, mirror, worktree, setup script, branch or pull request. Use it for reports, digests and anything that reads other systems instead of changing code. `pull_request`, `push`, `route`, `no_changes` and `session: reuse` aren't allowed. The folder is removed after the run (unless `cleanup: keep`), so results belong in the run's result, its actions or a dashboard snapshot. Runs are listed with project `none`.
+
+Data a sandboxed run can't read itself, such as files in your home folder, comes in through a `script.<name>` step in `on_start`: scripts run with your permissions, and their output is in the prompt as `{{ actions.script["<name>"] }}`.
+
+## Claude.ai connectors
+
+`claude_ai_connectors` lets a run use connectors of the signed-in claude.ai account, such as Google Calendar, Gmail or Teamleader. List every tool the run may call. All other tools of those connectors, and every other connector, stay denied:
+
+```yaml
+claude_ai_connectors:
+  Google Calendar: [list_events]
+  Teamleader: [ListTimeEntries, CreateTimeEntry]
+```
+
+Names are as `claude mcp list` shows them, without `claude.ai `. The connectors need to be signed in on claude.ai. For a weekly job, use a long-lived sign-in (`claude setup-token`, then `claude_token` in the settings), because a normal sign-in expires after a few weeks.
+
+## Dashboards
+
+An automation with `dashboard:` gets a page in the Kiwi app (Dashboards). Every successful run adds a **snapshot**: the run publishes it with the `snapshot_publish` tool of the in-run `kiwi_dashboard` MCP server, following the bundled `kiwi-dashboard` skill. A run that publishes no snapshot fails, and a failed run's snapshot is dropped. Snapshots are frozen: Kiwi stores the data and every component used.
+
+- **Primitives** (`primitives_list`): layout, card, text, stat, badge, meter, cell, table, bars, chart, tabs, collapsible, and `action` and `lookup_pick` for user input. Style is tokens only: tones, sizes and text styles.
+- **Components** are Rhai scripts with `fn render(props)` that return nodes. A run can define local ones. The **component library** (`components_list`, `component_write`, `component_test`, `component_promote`) changes only when the user asks, never from a run.
+- An **action** node is a button that starts another automation with the node's `input` as its item (`{{ item.* }}`). Clicking it is the user's confirmation, so the snapshot should show exactly what it will do. The button shows the run's status and is disabled after a successful run.
+- A **lookup_pick** node lets the user set a row of a **lookup table** (`lookups_list`, `lookup_get`, `lookup_set`). They go in the snapshot's `suggestions`, not its body, and show on the automation's Edit page. The pick changes the table, not the snapshot. Actions read tables as they are when clicked.
 
 ## Skills
 
