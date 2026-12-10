@@ -1,7 +1,7 @@
 //! Draws a dashboard snapshot: primitives only (components were expanded
 //! when the run published it), styled with the app's own theme tokens.
 
-use crate::widgets::{self, medium, pal, semibold, Pal, ERR, OK, RUN, WARN};
+use crate::widgets::{self, medium, pal, semibold, Pal, ERR, OK};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Frame, Margin, RichText, Sense, Stroke, Ui};
 use kiwi_core::db::{Run, RunStatus};
 use serde_json::Value;
@@ -27,6 +27,11 @@ pub struct View<'a> {
     /// Lookup tables: name → rows.
     pub lookups: &'a HashMap<String, serde_json::Map<String, Value>>,
     pub events: Vec<Event>,
+    /// Inner height a stat or card in a grid row stretches to (the row's
+    /// tallest content, measured the frame before).
+    pub stretch: Option<f32>,
+    /// The tallest content measured in the current grid row.
+    pub natural: f32,
 }
 
 /// The item id a dashboard action's run gets, so its state can be found.
@@ -60,19 +65,21 @@ pub fn tone(_p: &Pal, dark: bool, t: Option<&str>) -> Color32 {
         Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
     };
     match t.unwrap_or("neutral") {
-        "accent" => RUN,
-        "good" => OK,
-        "warn" => WARN,
-        "bad" => ERR,
-        "info" => c(0x0891b2, 0x22d3ee),
-        "c1" => c(0x2563eb, 0x60a5fa),
-        "c2" => c(0xd97706, 0xfbbf24),
-        "c3" => c(0x059669, 0x34d399),
-        "c4" => c(0x7c3aed, 0xa78bfa),
-        "c5" => c(0xe11d48, 0xfb7185),
-        "c6" => c(0x0891b2, 0x22d3ee),
-        "c7" => c(0xea580c, 0xfb923c),
-        "c8" => c(0x65a30d, 0xa3e635),
+        // Spotify-style tiles: the brand green first, then warm, saturated
+        // colors; the same in both themes.
+        "accent" => c(0x509bf5, 0x509bf5),
+        "good" => c(0x1ed760, 0x1ed760),
+        "warn" => c(0xffa42b, 0xffa42b),
+        "bad" => c(0xe91429, 0xf15e6c),
+        "info" => c(0x4ec9e0, 0x4ec9e0),
+        "c1" => c(0x1ed760, 0x1ed760),
+        "c2" => c(0x509bf5, 0x509bf5),
+        "c3" => c(0xff6437, 0xff6437),
+        "c4" => c(0xaf2896, 0xc23ba8),
+        "c5" => c(0xf573a0, 0xf573a0),
+        "c6" => c(0xffc864, 0xffc864),
+        "c7" => c(0x2d46b9, 0x4a63d6),
+        "c8" => c(0xb49bc8, 0xb49bc8),
         // Zinc 600 / 400: a mid grey reads with neither white nor black.
         _ => c(0x52525b, 0xa1a1aa),
     }
@@ -103,6 +110,23 @@ fn over(c: Color32, a: f32, bg: Color32) -> Color32 {
 pub fn text_on(bg: Color32) -> Color32 {
     let (white, black) = (Color32::WHITE, Color32::BLACK);
     if contrast(white, bg) >= contrast(black, bg) { white } else { black }
+}
+
+/// The color a cell with value `v` (0–1) of `base` is filled with. Light
+/// mode fades the neon toward the card; dark mode fades it toward a deep
+/// shade of itself, so even a faint cell stays in its hue.
+pub fn cell_fill(p: &Pal, dark: bool, base: Color32, v: f32) -> Color32 {
+    let a = 0.15 + 0.85 * v.clamp(0.0, 1.0);
+    let under = if dark { Color32::from_rgb((base.r() as f32 * 0.2) as u8, (base.g() as f32 * 0.2) as u8, (base.b() as f32 * 0.2) as u8) } else { p.card };
+    over(base, a, under)
+}
+
+/// A label for a cell filled with `base`, drawn as `shown`: like a neon
+/// sign, a deep shade of the same color on a bright fill and the neon color
+/// itself on a dark one. White or black only when neither reads (4.5:1).
+pub fn cell_text(base: Color32, shown: Color32) -> Color32 {
+    let deep = Color32::from_rgb((base.r() as f32 * 0.16) as u8, (base.g() as f32 * 0.16) as u8, (base.b() as f32 * 0.16) as u8);
+    [deep, base].into_iter().find(|c| contrast(*c, shown) >= 4.5).unwrap_or_else(|| text_on(shown))
 }
 
 /// A tone for text on a card: moved toward the text color until it reaches
@@ -214,6 +238,7 @@ impl View<'_> {
             }
             "grid" => self.grid(ui, n, path),
             "card" => {
+                let stretch = self.stretch.take();
                 let border = s("tone").map(|t| tone(&p, dark, Some(t)).gamma_multiply(0.6)).unwrap_or(p.border);
                 Frame::new()
                     .fill(p.card)
@@ -233,12 +258,14 @@ impl View<'_> {
                             });
                         }
                         self.nodes(ui, &children(n), path);
+                        self.fill_to(ui, stretch);
                     });
             }
             "text" => {
                 ui.add(egui::Label::new(styled(&p, dark, &text_of(&n["text"]), s("style"), s("tone"))).wrap());
             }
             "stat" => {
+                let stretch = self.stretch.take();
                 Frame::new()
                     .fill(p.card)
                     .stroke(Stroke::new(1.0, p.border))
@@ -258,6 +285,7 @@ impl View<'_> {
                         if let Some(d) = n.get("detail") {
                             ui.label(RichText::new(text_of(d)).size(12.0).color(p.muted_fg));
                         }
+                        self.fill_to(ui, stretch);
                     });
             }
             "badge" => {
@@ -351,6 +379,18 @@ impl View<'_> {
         }
     }
 
+    /// Note this box's content height for its grid row, and pad it to the
+    /// row's tallest.
+    fn fill_to(&mut self, ui: &mut Ui, stretch: Option<f32>) {
+        let natural = ui.min_rect().height();
+        self.natural = self.natural.max(natural);
+        // Pad with empty space; the space itself is preceded by one item gap.
+        let gap = ui.spacing().item_spacing.y;
+        if let Some(t) = stretch.filter(|t| *t - natural > gap) {
+            ui.allocate_space(egui::vec2(0.0, t - natural - gap));
+        }
+    }
+
     fn grid(&mut self, ui: &mut Ui, n: &Value, path: &str) {
         let cols = n["columns"].as_u64().unwrap_or(1).clamp(1, 24) as usize;
         let gap = size(n["gap"].as_str(), 8.0);
@@ -359,17 +399,29 @@ impl View<'_> {
         let w = ((total - gap * (cols as f32 - 1.0)) / cols as f32).max(4.0);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = gap;
+            let outer = self.natural;
             for (r, chunk) in kids.chunks(cols).enumerate() {
+                // Boxes in a row get the height of the tallest one.
+                let id = egui::Id::unique(("dash-grid-row", self.run_id, path, r));
+                let target: Option<f32> = ui.data(|d| d.get_temp(id));
+                self.natural = 0.0;
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     for (c, child) in chunk.iter().enumerate() {
                         ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                             ui.set_width(w);
+                            self.stretch = target;
                             self.node(ui, child, &format!("{path}.{}", r * cols + c));
+                            self.stretch = None;
                         });
                     }
                 });
+                if target.is_none_or(|t| (t - self.natural).abs() > 0.5) {
+                    ui.data_mut(|d| d.insert_temp(id, self.natural));
+                    ui.ctx().request_repaint();
+                }
             }
+            self.natural = outer;
         });
     }
 
@@ -386,22 +438,30 @@ impl View<'_> {
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(8.0), h), Sense::hover());
         let v = n["value"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0) as f32;
         let base = tone(&p, dark, Some(n["tone"].as_str().unwrap_or("accent")));
-        let fill = if v <= 0.0 { p.muted.gamma_multiply(if dark { 0.6 } else { 0.7 }) } else { base.gamma_multiply(0.15 + 0.85 * v) };
-        // The color as drawn on the card, to pick a readable label color.
-        let shown = if v <= 0.0 { over(p.muted, if dark { 0.6 } else { 0.7 }, p.card) } else { over(base, 0.15 + 0.85 * v, p.card) };
+        let shown = if v <= 0.0 { over(p.muted, if dark { 0.6 } else { 0.7 }, p.card) } else { cell_fill(&p, dark, base, v) };
+        let fill = shown;
         ui.painter().rect_filled(rect, 4.0, fill);
         if let Some(o) = n["outline"].as_str() {
             ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.5, tone(&p, dark, Some(o))), egui::StrokeKind::Inside);
         }
-        if resp.hovered() {
+        // Only cells with something in them react to the pointer.
+        let empty = v <= 0.0 && n.get("label").is_none() && n.get("tooltip").is_none();
+        if resp.hovered() && !empty {
             ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, p.fg.gamma_multiply(0.5)), egui::StrokeKind::Inside);
         }
         if let Some(l) = n.get("label").map(text_of).filter(|l| !l.is_empty()) {
-            let fg = text_on(shown);
+            let fg = if v <= 0.0 { text_on(shown) } else { cell_text(base, shown) };
             let start = n["align"].as_str() == Some("start");
-            // Calendar-style cells keep one line and cut it at the edge.
+            // Calendar-style cells keep each line whole and cut it at the
+            // edge; lines after the first are smaller and lighter.
             let wrap = if start { f32::INFINITY } else { rect.width() - 4.0 };
-            let galley = ui.painter().layout(l, FontId::new(11.0, medium()), fg, wrap);
+            let mut job = egui::text::LayoutJob::default();
+            for (i, line) in l.split('\n').enumerate() {
+                let (text, font, color) = if i == 0 { (line.to_string(), FontId::new(11.0, medium()), fg) } else { (format!("\n{line}"), FontId::new(10.0, FontFamily::Proportional), fg.gamma_multiply(0.85)) };
+                job.append(&text, 0.0, egui::TextFormat { font_id: font, color, ..Default::default() });
+            }
+            job.wrap.max_width = wrap;
+            let galley = ui.painter().layout_job(job);
             let pos = if start {
                 egui::pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0)
             } else {
@@ -710,8 +770,8 @@ mod tests {
             for t in tones {
                 for i in 1..=20 {
                     let v = i as f32 / 20.0;
-                    let bg = over(tone(&p, dark, Some(t)), 0.15 + 0.85 * v, p.card);
-                    let c = contrast(text_on(bg), bg);
+                    let bg = cell_fill(&p, dark, tone(&p, dark, Some(t)), v);
+                    let c = contrast(cell_text(tone(&p, dark, Some(t)), bg), bg);
                     assert!(c >= 4.5, "{t} at {v} (dark {dark}): {c:.2}");
                 }
                 let c = contrast(tone_text(&p, dark, Some(t)), p.card);

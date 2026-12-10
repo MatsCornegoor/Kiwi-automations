@@ -5,7 +5,6 @@ use crate::form::{parse_value, show_value, AutomationForm, QueryRow, ScheduleMod
 use crate::pages::mcp::McpModal;
 use crate::widgets::{self, card, section_title, settings_block, settings_row, settings_section, ERR};
 use eframe::egui::{self, ComboBox, RichText, TextEdit, Ui};
-use kiwi_core::automation::Automation;
 use kiwi_core::connector::{Connector, Field};
 use kiwi_core::db::RunFilter;
 
@@ -52,7 +51,6 @@ impl KiwiApp {
 
         let statuses = self.snapshot.as_ref().map(|s| s.automations.clone()).unwrap_or_default();
         let db = self.env.as_ref().and_then(|e| e.db().ok());
-        let mut toggle: Option<(std::path::PathBuf, bool)> = None;
         let mut run: Option<String> = None;
         let mut open: Option<String> = None;
         let mut open_run: Option<String> = None;
@@ -64,11 +62,8 @@ impl KiwiApp {
             });
             card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let mut on = a.meta.enabled;
-                    if widgets::toggle(ui, &mut on).on_hover_text(if on { "Enabled" } else { "Disabled" }).changed() {
-                        toggle = Some((a.path.clone(), on));
-                    }
-                    ui.add_space(6.0);
+                    // Disabled automations are greyed out; their buttons still work.
+                    let dim = if a.meta.enabled { 1.0 } else { 0.45 };
                     // The text column ends where the buttons start (measured
                     // last frame), so a long description wraps instead of
                     // running under them.
@@ -76,6 +71,7 @@ impl KiwiApp {
                     let actions_w: f32 = ui.ctx().data(|d| d.get_temp(actions_id)).unwrap_or(300.0);
                     let text_w = (ui.available_width() - actions_w - 16.0).max(160.0);
                     ui.vertical(|ui| {
+                        ui.multiply_opacity(dim);
                         ui.set_max_width(text_w);
                         let title = ui.add(egui::Label::new(RichText::new(&a.name).family(widgets::medium()).size(15.0)).sense(egui::Sense::click()));
                         if title.clicked() {
@@ -95,7 +91,10 @@ impl KiwiApp {
                                 String::new()
                             };
                             ui.weak(projects);
-                            if let Some(next) = status.and_then(|s| s.next).filter(|_| a.meta.enabled) {
+                            if !a.meta.enabled {
+                                ui.weak("·");
+                                ui.weak("disabled");
+                            } else if let Some(next) = status.and_then(|s| s.next) {
                                 ui.weak("·");
                                 ui.weak(format!("next {}", widgets::ago(next)));
                             }
@@ -115,11 +114,17 @@ impl KiwiApp {
                             open_dashboard = Some(a.name.clone());
                         }
                         if let Some(r) = &last {
-                            if widgets::status_tag(ui, r.status).interact(egui::Sense::click()).on_hover_text(format!("Last run {}", widgets::ago(r.created_at))).clicked() {
-                                open_run = Some(r.id.clone());
-                            }
+                            ui.scope(|ui| {
+                                ui.multiply_opacity(dim);
+                                if widgets::status_tag(ui, r.status).interact(egui::Sense::click()).on_hover_text(format!("Last run {}", widgets::ago(r.created_at))).clicked() {
+                                    open_run = Some(r.id.clone());
+                                }
+                            });
                         } else {
-                            ui.weak("never ran");
+                            ui.scope(|ui| {
+                                ui.multiply_opacity(dim);
+                                ui.weak("never ran");
+                            });
                         }
                     });
                     // Width the buttons actually took, measured from the right edge.
@@ -137,17 +142,6 @@ impl KiwiApp {
         }
         if let Some(id) = open_run {
             self.open_run(&id);
-        }
-        if let Some((path, on)) = toggle {
-            match Automation::set_enabled(&path, on) {
-                Ok(()) => {
-                    if let Some(e) = &self.engine {
-                        e.refresh();
-                    }
-                    self.refresh();
-                }
-                Err(e) => self.toast(format!("{e:#}"), true),
-            }
         }
         if let Some(name) = run {
             self.trigger(&name, false);

@@ -20,7 +20,7 @@ pub struct DashboardsState {
     action_runs: HashMap<String, Run>,
     lookups: HashMap<String, Map<String, Value>>,
     state_at: Option<Instant>,
-    /// Snapshot titles for the history strip, by (automation, run id).
+    /// Snapshot titles for the history stepper, by (automation, run id).
     titles: HashMap<(String, String), String>,
     /// The latest snapshot's suggestions for the automation editor:
     /// (automation, run id, nodes), with their tables and when they were read.
@@ -29,8 +29,6 @@ pub struct DashboardsState {
     suggest_at: Option<Instant>,
 }
 
-/// Snapshots shown as cards in the history strip; older ones go in a menu.
-const HISTORY_CARDS: usize = 6;
 
 /// `261208-142254-6eb8` → `Mon 8 Dec · 14:22`.
 pub fn run_time(run_id: &str) -> String {
@@ -72,6 +70,8 @@ impl KiwiApp {
             action_runs: &no_runs,
             lookups: &self.dashboards.suggest_lookups,
             events: vec![],
+            stretch: None,
+            natural: 0.0,
         };
         widgets::settings_section(ui, "Suggestions", |ui| {
             ui.add_space(4.0);
@@ -107,65 +107,6 @@ impl KiwiApp {
         t
     }
 
-    /// The latest snapshots as small cards, the rest in an "Older" menu. Returns the one clicked.
-    fn history_strip(&mut self, ui: &mut Ui, env: &kiwi_runner::Env, name: &str, ids: &[String], chosen: Option<&str>) -> Option<String> {
-        let p = widgets::pal(ui);
-        let mut picked = None;
-        let shown: Vec<(String, String)> = ids.iter().take(HISTORY_CARDS).map(|id| (id.clone(), self.snapshot_title(env, name, id))).collect();
-        let older: Vec<(String, String)> = ids.iter().skip(HISTORY_CARDS).map(|id| (id.clone(), self.snapshot_title(env, name, id))).collect();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-            let mut card_h: f32 = 0.0;
-            for (i, (id, t)) in shown.iter().enumerate() {
-                let sel = chosen == Some(id.as_str());
-                let r = egui::Frame::new()
-                    .fill(if sel { p.accent } else { p.card })
-                    .stroke(egui::Stroke::new(1.0, if sel { p.ring } else { p.border }))
-                    .corner_radius(egui::CornerRadius::same(8))
-                    .inner_margin(egui::Margin::symmetric(10, 6))
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.vertical(|ui| {
-                            let head = if t.is_empty() { run_time(id) } else { t.split(" · ").next().unwrap_or(t).to_string() };
-                            ui.label(RichText::new(head).family(if sel { widgets::semibold() } else { widgets::medium() }).color(p.fg));
-                            let when = if i == 0 { format!("Latest · {}", run_time(id)) } else { run_time(id) };
-                            ui.label(RichText::new(when).size(11.0).color(p.muted_fg));
-                        });
-                    })
-                    .response
-                    .interact(egui::Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                card_h = card_h.max(r.rect.height());
-                let r = if t.is_empty() { r } else { r.on_hover_text(t) };
-                if r.clicked() {
-                    picked = Some(id.clone());
-                }
-            }
-            if !older.is_empty() {
-                let label = match chosen.and_then(|c| older.iter().find(|(id, _)| id == c)) {
-                    Some((id, _)) => format!("Older: {}", run_time(id)),
-                    None => format!("Older ({})", older.len()),
-                };
-                // As tall as the cards beside it, text centred.
-                let h = card_h.max(ui.spacing().interact_size.y);
-                ui.spacing_mut().interact_size.y = h;
-                ui.spacing_mut().button_padding.y = (h - 17.0) / 2.0;
-                ui.menu_button(label, |ui| {
-                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                        for (id, t) in &older {
-                            let text = if t.is_empty() { run_time(id) } else { format!("{t} · {}", run_time(id)) };
-                            if ui.selectable_label(chosen == Some(id.as_str()), text).clicked() {
-                                picked = Some(id.clone());
-                                ui.close();
-                            }
-                        }
-                    });
-                });
-            }
-        });
-        picked
-    }
-
     pub fn page_dashboard(&mut self, ui: &mut Ui, name: &str) {
         let Some(env) = self.env.clone() else { return };
         if widgets::back_link(ui, "Automations").clicked() {
@@ -176,11 +117,12 @@ impl KiwiApp {
         let title = self.automations.iter().find(|a| a.name == name).and_then(|a| a.dashboard_title()).unwrap_or_else(|| name.to_string());
         let ids = dashboard::snapshot_ids(&env.paths, name);
         let mut chosen = self.dashboards.selected.get(name).filter(|id| ids.contains(id)).cloned().or_else(|| ids.first().cloned());
+        let history: Vec<(String, String)> = ids.iter().map(|id| (id.clone(), self.snapshot_title(&env, name, id))).collect();
+        let mut picked: Option<String> = None;
 
         // Header: title, the automation's state and its controls.
         let mut run_now = false;
         let mut edit = false;
-        let mut toggle = None;
         let mut open_last = None;
         let automation = self.automations.iter().find(|a| a.name == name).cloned();
         let status = self.snapshot.as_ref().and_then(|s| s.automations.iter().find(|s| s.name == name).cloned());
@@ -193,11 +135,6 @@ impl KiwiApp {
                 ui.label(RichText::new(&title).size(24.0).family(widgets::semibold()));
                 if let Some(a) = &automation {
                     ui.horizontal(|ui| {
-                        let mut on = a.meta.enabled;
-                        if widgets::toggle(ui, &mut on).on_hover_text(if on { "Enabled: runs on its schedule" } else { "Disabled: only runs when you press Run now" }).changed() {
-                            toggle = Some((a.path.clone(), on));
-                        }
-                        ui.add_space(4.0);
                         let muted = widgets::pal(ui).muted_fg;
                         let mut line = kiwi_engine::describe_trigger(a);
                         match status.as_ref().and_then(|s| s.next).filter(|_| a.meta.enabled) {
@@ -226,18 +163,16 @@ impl KiwiApp {
                         }
                     }
                 }
+                // The history: the same stepper on every dashboard, drawn by
+                // Kiwi itself.
+                if !history.is_empty() {
+                    ui.add_space(8.0);
+                    picked = history_stepper(ui, name, &history, chosen.as_deref());
+                }
             });
         });
-        if let Some((path, on)) = toggle {
-            match kiwi_core::automation::Automation::set_enabled(&path, on) {
-                Ok(()) => {
-                    if let Some(e) = &self.engine {
-                        e.refresh();
-                    }
-                    self.refresh();
-                }
-                Err(e) => self.toast(format!("{e:#}"), true),
-            }
+        if let Some(id) = picked {
+            chosen = Some(id);
         }
         if edit {
             self.edit_dashboard_automation(name);
@@ -247,10 +182,17 @@ impl KiwiApp {
             self.open_run(&id);
             return;
         }
-        if ids.len() > 1 {
-            ui.add_space(8.0);
-            if let Some(id) = self.history_strip(ui, &env, name, &ids, chosen.as_deref()) {
-                chosen = Some(id);
+        // On an older snapshot, say so, with the way back.
+        if let (Some(c), Some(latest)) = (chosen.clone(), ids.first()) {
+            if c != *latest {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.weak(format!("Viewing {} ·", run_time(&c)));
+                    if ui.link("Back to latest").clicked() {
+                        chosen = Some(latest.clone());
+                    }
+                });
             }
         }
         if run_now {
@@ -305,12 +247,7 @@ impl KiwiApp {
             self.dashboards.lookups = lookups;
         }
 
-        ui.add_space(4.0);
-        let p = widgets::pal(ui);
-        ui.label(RichText::new(&snap.title).size(15.0).family(widgets::medium()));
-        if let Some(s) = &snap.summary {
-            ui.label(RichText::new(s).color(p.muted_fg));
-        }
+        // The snapshot's title shows in the stepper; the body starts here.
         ui.add_space(14.0);
 
         let mut view = View {
@@ -320,6 +257,8 @@ impl KiwiApp {
             action_runs: &self.dashboards.action_runs,
             lookups: &self.dashboards.lookups,
             events: vec![],
+            stretch: None,
+            natural: 0.0,
         };
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 12.0;
@@ -375,4 +314,44 @@ impl KiwiApp {
             }
         }
     }
+}
+
+/// The short name of a snapshot: its title up to the first " · ".
+fn short_title(id: &str, title: &str) -> String {
+    if title.is_empty() {
+        run_time(id)
+    } else {
+        title.split(" · ").next().unwrap_or(title).to_string()
+    }
+}
+
+/// The dashboard history as a stepper: ‹ older · newer ›, one snapshot per
+/// step, and the title opens a menu of every snapshot. `history` is newest
+/// first. Returns the snapshot picked. Laid out right to left.
+fn history_stepper(ui: &mut Ui, name: &str, history: &[(String, String)], chosen: Option<&str>) -> Option<String> {
+    let at = chosen.and_then(|c| history.iter().position(|h| h.0 == c)).unwrap_or(0);
+    let current = &history[at];
+    let mut picked = None;
+    ui.spacing_mut().item_spacing.x = 2.0;
+    // Right to left: newer, title, older.
+    if ui.add_enabled(at > 0, egui::Button::new("›")).on_hover_text("Newer").clicked() {
+        picked = Some(history[at - 1].0.clone());
+    }
+    let label = short_title(&current.0, &current.1);
+    let r = ui.menu_button(label, |ui| {
+        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+            for (i, (id, t)) in history.iter().enumerate() {
+                let text = format!("{}  ·  {}{}", short_title(id, t), run_time(id), if i == 0 { "  (latest)" } else { "" });
+                if ui.selectable_label(current.0 == *id, text).clicked() {
+                    picked = Some(id.clone());
+                    ui.close();
+                }
+            }
+        });
+    });
+    r.response.on_hover_text(format!("{} · {}", if current.1.is_empty() { name } else { &current.1 }, run_time(&current.0)));
+    if ui.add_enabled(at + 1 < history.len(), egui::Button::new("‹")).on_hover_text("Older").clicked() {
+        picked = Some(history[at + 1].0.clone());
+    }
+    picked
 }
