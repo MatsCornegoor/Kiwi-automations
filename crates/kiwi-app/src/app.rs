@@ -26,6 +26,7 @@ pub enum Page {
     Automation(Option<String>),
     Runs,
     Run(String),
+    Dashboards,
     Dashboard(String),
     Connectors,
     Projects,
@@ -224,6 +225,7 @@ impl KiwiApp {
                 let id = if arg == "latest" { self.runs.first().map(|r| r.id.clone()).unwrap_or_default() } else { arg.to_string() };
                 self.open_run(&id);
             }
+            "dashboards" => self.page = Page::Dashboards,
             "dashboard" => self.open_dashboard(arg),
             "connectors" => self.page = Page::Connectors,
             "connector" => {
@@ -258,6 +260,7 @@ impl KiwiApp {
                 let (all, errors) = automation::load_all(&env.paths.automations_dir());
                 self.automations = all;
                 self.automation_errors = errors.into_iter().map(|(p, e)| (p, format!("{e:#}"))).collect();
+                crate::dashview::set_tone_overrides(&env.cfg.dashboard_tones);
                 if let Ok(db) = env.db() {
                     let f = &self.runs_filter;
                     self.runs = db
@@ -431,22 +434,37 @@ impl KiwiApp {
         ui.add_space(12.0);
         use widgets::Icon;
         let active_runs = self.snapshot.as_ref().map(|s| s.active.len()).unwrap_or(0);
-        let items: [(Icon, &str, Page, String); 6] = [
+        let dashboards = self.dashboard_list();
+        let pinned: Vec<(String, String)> = dashboards.iter().filter(|d| d.pinned).map(|d| (d.automation.clone(), d.title.clone())).collect();
+        let items: [(Icon, &str, Page, String); 7] = [
             (Icon::Zap, "Automations", Page::Automations, format!("{}", self.automations.len())),
             (Icon::Play, "Runs", Page::Runs, if active_runs > 0 { format!("{active_runs} active") } else { String::new() }),
+            (Icon::Chart, "Dashboards", Page::Dashboards, if dashboards.is_empty() { String::new() } else { dashboards.len().to_string() }),
             (Icon::Plug, "Connectors", Page::Connectors, String::new()),
             (Icon::Folder, "Projects", Page::Projects, self.env.as_ref().map(|e| e.cfg.projects.len().to_string()).unwrap_or_default()),
             (Icon::Terminal, "MCP", Page::Mcp, String::new()),
             (Icon::Gear, "Settings", Page::Settings, String::new()),
         ];
         for (icon, label, page, badge) in items {
+            let on_pinned = matches!(&self.page, Page::Dashboard(d) if pinned.iter().any(|(a, _)| a == d));
             let selected = match (&self.page, &page) {
-                (Page::Automation(_) | Page::Dashboard(_), Page::Automations) | (Page::Run(_), Page::Runs) => true,
+                (Page::Automation(_), Page::Automations) | (Page::Run(_), Page::Runs) => true,
+                (Page::Dashboard(_), Page::Dashboards) => !on_pinned,
                 (a, b) => a == b,
             };
+            let is_dashboards = page == Page::Dashboards;
             if widgets::nav_item(ui, Some(icon), label, &badge, selected).clicked() {
                 self.page = page;
                 self.refresh();
+            }
+            // Pinned dashboards get their own entry under Dashboards.
+            if is_dashboards {
+                for (name, title) in &pinned {
+                    let sel = matches!(&self.page, Page::Dashboard(d) if d == name);
+                    if widgets::nav_sub_item(ui, title, sel).clicked() {
+                        self.open_dashboard(name);
+                    }
+                }
             }
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
@@ -628,6 +646,7 @@ impl eframe::App for KiwiApp {
                             Page::Automation(_) => self.page_automation_form(ui),
                             Page::Runs => self.page_runs(ui),
                             Page::Run(_) => self.page_run(ui),
+                            Page::Dashboards => self.page_dashboards(ui),
                             Page::Dashboard(name) => self.page_dashboard(ui, &name),
                             Page::Connectors => self.page_connectors(ui),
                             Page::Projects => self.page_projects(ui),

@@ -290,6 +290,20 @@ pub fn back_link(ui: &mut Ui, text: &str) -> egui::Response {
 }
 
 /// Sidebar item: full width, accent background when active or hovered.
+/// A nested sidebar entry (a pinned dashboard), indented under its page.
+pub fn nav_sub_item(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
+    let p = pal(ui);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::click());
+    if selected || resp.hovered() {
+        ui.painter().rect_filled(rect, 6.0, p.accent);
+    }
+    let color = if selected || resp.hovered() { p.fg } else { p.muted_fg };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::new(13.0, FontFamily::Proportional), color);
+    let clip = rect.shrink2(egui::vec2(8.0, 0.0));
+    ui.painter().with_clip_rect(clip).galley(egui::pos2(rect.left() + 36.0, rect.center().y - galley.size().y / 2.0), galley, color);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label)
+}
+
 pub fn nav_item(ui: &mut Ui, icon: Option<Icon>, label: &str, badge: &str, selected: bool) -> egui::Response {
     let p = pal(ui);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
@@ -327,6 +341,7 @@ pub enum Icon {
     Folder,
     Gear,
     Terminal,
+    Chart,
 }
 
 /// Paint `icon` scaled into `rect` (a square; the 24-unit grid fills it).
@@ -370,6 +385,12 @@ pub fn paint_icon(painter: &egui::Painter, icon: Icon, rect: egui::Rect, color: 
             }
             painter.add(closed(&pts, 0.7));
             painter.circle_stroke(at(12.0, 12.0), 3.0 * k, stroke);
+        }
+        Icon::Chart => {
+            painter.add(closed(&[(3.0, 3.0), (21.0, 3.0), (21.0, 21.0), (3.0, 21.0)], 2.5));
+            painter.add(line((8.0, 17.0), (8.0, 12.0)));
+            painter.add(line((12.0, 17.0), (12.0, 8.0)));
+            painter.add(line((16.0, 17.0), (16.0, 14.0)));
         }
         Icon::Terminal => {
             painter.add(closed(&[(2.0, 4.0), (22.0, 4.0), (22.0, 20.0), (2.0, 20.0)], 2.5));

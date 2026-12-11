@@ -133,7 +133,7 @@ fn tools() -> Vec<Tool> {
         t("project_remove", "Remove a project from kiwi.toml (its mirror and worktrees stay on disk).", obj(json!({ "name": { "type": "string" } }), &["name"])),
         // Settings.
         t("settings_get", "Global settings from kiwi.toml (concurrency, notifications, theme, Claude token, isolation lists) and kiwi's folders.", none()),
-        t("settings_set", "Change one global setting. Keys: max_concurrent_runs (integer), notify (bool), theme (system|light|dark), claude_token, claude_bin, open_command, root (strings), protected_branches (string array: branches kiwi never pushes to; each project's base is always protected), isolation.allow_read, isolation.allow_write, isolation.allowed_domains, isolation.deny_read (string arrays). null removes a top-level key.",
+        t("settings_set", "Change one global setting. Keys: max_concurrent_runs (integer), notify (bool), theme (system|light|dark), claude_token, claude_bin, open_command, root (strings), protected_branches (string array: branches kiwi never pushes to; each project's base is always protected), dashboard_tones.<tone> (a color for a dashboard tone, e.g. \"#1ed760\", or \"#light/#dark\" for one per theme; null restores Kiwi's) or dashboard_tones (an object of them; replaces all), isolation.allow_read, isolation.allow_write, isolation.allowed_domains, isolation.deny_read (string arrays). null removes a top-level key.",
             obj(json!({
                 "key": { "type": "string" },
                 "value": { "description": "The new value; null to remove" },
@@ -170,8 +170,12 @@ fn tools() -> Vec<Tool> {
         t("script_remove", "Delete a script. Refuses when automations use it unless `force`.",
             obj(json!({ "name": { "type": "string" }, "force": { "type": "boolean" } }), &["name"])),
         // Dashboards.
-        t("dashboards_list", "Automations with a dashboard and their snapshots (newest first).", none()),
+        t("dashboards_list", "Automations with a dashboard and their snapshots (newest first), sorted as the app shows them (pinned, then `order`, then title).", none()),
         t("snapshot_get", "One dashboard snapshot: title, summary, the expanded body and the components it used. Leave out `run` for the latest.",
+            obj(json!({ "automation": { "type": "string" }, "run": { "type": "string" } }), &["automation"])),
+        t("snapshot_remove", "Delete one dashboard snapshot (the run and its log stay). Ask the user first: it can't be undone.",
+            obj(json!({ "automation": { "type": "string" }, "run": { "type": "string" } }), &["automation", "run"])),
+        t("snapshot_rerender", "Expand a snapshot again with today's component library (e.g. after fixing a library component); local components stay as the run wrote them, and the data is not recomputed. Leave out `run` for the latest. To recompute the data, rerun the automation instead.",
             obj(json!({ "automation": { "type": "string" }, "run": { "type": "string" } }), &["automation"])),
         t("primitives_list", "The primitives dashboard snapshots are built from, with their fields and the style tokens.", none()),
         t("components_list", "The component library: Rhai components (`fn render(props)` returning nodes) every dashboard run can use.", none()),
@@ -357,14 +361,21 @@ pub fn call(config_dir: &Path, name: &str, a: &Value) -> Result<String> {
                     names.push(n);
                 }
             }
+            let opts = |n: &str| all.iter().find(|a| a.name == n).and_then(|a| a.meta.dashboard.clone()).unwrap_or_default();
+            let title = |n: &str| all.iter().find(|a| a.name == n).and_then(|a| a.dashboard_title()).unwrap_or_else(|| n.to_string());
+            names.sort_by_cached_key(|n| dashboard::sort_key(&opts(n), &title(n)));
             let out: Vec<Value> = names
                 .iter()
                 .map(|n| {
                     let ids = dashboard::snapshot_ids(&env.paths, n);
                     let latest = ids.first().and_then(|id| dashboard::load(&env.paths, n, id).ok());
+                    let o = opts(n);
                     json!({
                         "automation": n,
-                        "title": all.iter().find(|a| &a.name == n).and_then(|a| a.dashboard_title()),
+                        "title": title(n),
+                        "pinned": o.pinned,
+                        "order": o.order,
+                        "keep": o.keep,
                         "snapshots": ids,
                         "latest": latest.map(|s| json!({ "run": s.run_id, "title": s.title, "summary": s.summary })),
                     })
@@ -379,6 +390,25 @@ pub fn call(config_dir: &Path, name: &str, a: &Value) -> Result<String> {
                 None => dashboard::snapshot_ids(&env.paths, automation).into_iter().next().with_context(|| format!("`{automation}` has no snapshots"))?,
             };
             pretty(&serde_json::to_value(dashboard::load(&env.paths, automation, &run)?)?)
+        }
+        "snapshot_remove" => {
+            let (automation, run) = (req(a, "automation")?, req(a, "run")?);
+            dashboard::remove_snapshot(&env.paths, automation, run)?;
+            Ok(format!("removed the snapshot of run {run} from `{automation}`"))
+        }
+        "snapshot_rerender" => {
+            let automation = req(a, "automation")?;
+            let run = match a["run"].as_str() {
+                Some(r) => r.to_string(),
+                None => dashboard::snapshot_ids(&env.paths, automation).into_iter().next().with_context(|| format!("`{automation}` has no snapshots"))?,
+            };
+            match dashboard::rerender(&env.paths, automation, &run) {
+                Ok(snap) => {
+                    let used: Vec<String> = snap.components.iter().map(|(n, c)| format!("{n} ({})", c.origin)).collect();
+                    Ok(format!("re-rendered `{}` (run {run}). Components: {}\n\nOutline:\n{}", snap.title, if used.is_empty() { "none".into() } else { used.join(", ") }, dashboard::outline(&snap.body)))
+                }
+                Err(errors) => bail!("the snapshot was not changed:\n- {}", errors.join("\n- ")),
+            }
         }
         "primitives_list" => Ok(crate::mcp_dashboard::primitives_text()),
         "components_list" => pretty(&json!(dashboard::library(&env.paths.components_dir())
@@ -903,6 +933,33 @@ fn settings_set(env: &Env, key: &str, value: &Value, keychain: Option<bool>) -> 
             .collect::<Result<_>>()?;
         config_edit::set_isolation_list(&file, list, &items)?;
         return Ok(format!("set isolation.{list} = {items:?}"));
+    }
+    if let Some(tone) = key.strip_prefix("dashboard_tones.") {
+        ensure!(dashboard::TONES.contains(&tone), "`{tone}` is not a tone; tones are {}", dashboard::TONES.join(", "));
+        let color = match value {
+            Value::Null => None,
+            v => {
+                let c = v.as_str().context("a tone color is a string like \"#1ed760\" or \"#light/#dark\"")?;
+                dashboard::parse_tone_color(c)?;
+                Some(c.trim())
+            }
+        };
+        config_edit::set_table_string(&file, "dashboard_tones", tone, color)?;
+        return Ok(match color {
+            Some(c) => format!("set dashboard_tones.{tone} = {c} (every dashboard uses it from now on)"),
+            None => format!("removed dashboard_tones.{tone}: the tone is Kiwi's own color again"),
+        });
+    }
+    if key == "dashboard_tones" {
+        let map: std::collections::BTreeMap<String, String> = match value {
+            Value::Null => Default::default(),
+            v => serde_json::from_value(v.clone()).context("dashboard_tones takes an object: tone → \"#rrggbb\" or \"#light/#dark\"")?,
+        };
+        dashboard::check_tone_colors(&map)?;
+        for t in dashboard::TONES {
+            config_edit::set_table_string(&file, "dashboard_tones", t, map.get(*t).map(|c| c.trim()))?;
+        }
+        return Ok(if map.is_empty() { "removed every dashboard tone color: Kiwi's own colors again".into() } else { format!("set dashboard_tones to {map:?}") });
     }
     if key == "protected_branches" {
         let items: Vec<String> = value
@@ -1532,6 +1589,23 @@ mod tests {
     }
 
     #[test]
+    fn snapshots_rerender_and_remove() {
+        let (_d, cfg) = setup();
+        let env = Env::load(cfg.clone()).unwrap();
+        call(&cfg, "component_write", &json!({ "name": "kpi", "source": "fn render(props) { #{ type: \"stat\", label: props.label, value: 1 } }" })).unwrap();
+        let draft = dashboard::Draft { title: "Week".into(), body: vec![json!({ "type": "kpi", "label": "Hours" })], ..Default::default() };
+        dashboard::publish(&env.paths, "weekly", "261208-090000-aaaa", draft).unwrap();
+        dashboard::finalize(&env.paths, "weekly", "261208-090000-aaaa").unwrap();
+        call(&cfg, "component_write", &json!({ "name": "kpi", "source": "fn render(props) { #{ type: \"text\", text: props.label } }" })).unwrap();
+        let out = call(&cfg, "snapshot_rerender", &json!({ "automation": "weekly" })).unwrap();
+        assert!(out.contains("text Hours"), "{out}");
+        assert!(call(&cfg, "snapshot_get", &json!({ "automation": "weekly" })).unwrap().contains("rerendered_at"));
+        call(&cfg, "snapshot_remove", &json!({ "automation": "weekly", "run": "261208-090000-aaaa" })).unwrap();
+        assert!(call(&cfg, "snapshot_get", &json!({ "automation": "weekly" })).is_err());
+        assert!(call(&cfg, "snapshot_remove", &json!({ "automation": "weekly", "run": "261208-090000-aaaa" })).is_err());
+    }
+
+    #[test]
     fn settings_round_trip() {
         let (_d, cfg) = setup();
         call(&cfg, "settings_set", &json!({ "key": "max_concurrent_runs", "value": 3 })).unwrap();
@@ -1541,5 +1615,17 @@ mod tests {
         assert!(s.contains("\"max_concurrent_runs\": 3") && s.contains("pypi.org") && !s.contains("\"tok\""), "{s}");
         assert!(call(&cfg, "settings_set", &json!({ "key": "max_concurrent_runs", "value": 0 })).is_err());
         assert!(call(&cfg, "settings_set", &json!({ "key": "nope", "value": 1 })).is_err());
+
+        call(&cfg, "settings_set", &json!({ "key": "dashboard_tones.c1", "value": "#112233" })).unwrap();
+        call(&cfg, "settings_set", &json!({ "key": "dashboard_tones.bad", "value": "#ff0000/#ff8888" })).unwrap();
+        assert!(call(&cfg, "settings_set", &json!({ "key": "dashboard_tones.purple", "value": "#112233" })).is_err());
+        assert!(call(&cfg, "settings_set", &json!({ "key": "dashboard_tones.c2", "value": "blue" })).is_err());
+        let s = call(&cfg, "settings_get", &json!({})).unwrap();
+        assert!(s.contains("#112233") && s.contains("#ff0000/#ff8888"), "{s}");
+        call(&cfg, "settings_set", &json!({ "key": "dashboard_tones", "value": { "warn": "#abcdef" } })).unwrap();
+        let s = call(&cfg, "settings_get", &json!({})).unwrap();
+        assert!(s.contains("#abcdef") && !s.contains("#112233"), "{s}");
+        call(&cfg, "settings_set", &json!({ "key": "dashboard_tones", "value": null })).unwrap();
+        assert!(!call(&cfg, "settings_get", &json!({})).unwrap().contains("dashboard_tones"));
     }
 }

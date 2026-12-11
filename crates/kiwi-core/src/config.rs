@@ -42,6 +42,11 @@ pub struct KiwiConfig {
     /// Per-connector configuration, passed to the connector as `config`.
     #[serde(default)]
     pub connectors: BTreeMap<String, toml::Table>,
+    /// Dashboard tone colors that replace Kiwi's own: tone → `#rrggbb`, or
+    /// `#light/#dark` for a color per theme. Snapshots keep using tone
+    /// names, so changing these recolors every dashboard.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dashboard_tones: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

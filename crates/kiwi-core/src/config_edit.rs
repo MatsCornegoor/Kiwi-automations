@@ -95,6 +95,27 @@ pub fn set_global(file: &Path, key: &str, val: Option<toml_edit::Value>) -> Resu
     save(file, &doc)
 }
 
+/// Set `[<name>].<key>` to a string, or remove it (and the table once empty).
+pub fn set_table_string(file: &Path, name: &str, key: &str, val: Option<&str>) -> Result<()> {
+    let mut doc = load(file)?;
+    match val {
+        Some(v) => {
+            let t = table(&mut doc, name);
+            t.set_implicit(false);
+            t[key] = value(v);
+        }
+        None => {
+            if let Some(t) = doc.get_mut(name).and_then(Item::as_table_mut) {
+                t.remove(key);
+                if t.is_empty() {
+                    doc.remove(name);
+                }
+            }
+        }
+    }
+    save(file, &doc)
+}
+
 /// Set `[isolation].<key>` to a list of strings.
 pub fn set_isolation_list(file: &Path, key: &str, list: &[String]) -> Result<()> {
     let mut doc = load(file)?;
