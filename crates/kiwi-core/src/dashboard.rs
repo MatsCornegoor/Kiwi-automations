@@ -30,7 +30,40 @@ pub const TONES: &[&str] = &["neutral", "accent", "good", "warn", "bad", "info",
 pub const SIZES: &[&str] = &["none", "xs", "sm", "md", "lg", "xl"];
 pub const TEXT_STYLES: &[&str] = &["title", "heading", "body", "muted", "caption", "mono", "number"];
 pub const ALIGNS: &[&str] = &["start", "center", "end"];
-pub const CHART_KINDS: &[&str] = &["bar", "line"];
+pub const CHART_KINDS: &[&str] = &["bar", "line", "pie", "donut"];
+/// Kinds a `spark` can be drawn as.
+pub const SPARK_KINDS: &[&str] = &["line", "bar"];
+/// URL schemes a link may use.
+pub const URL_SCHEMES: &[&str] = &["https://", "http://", "mailto:"];
+
+/// A tone color from the `dashboard_tones` setting: `#rrggbb` for both
+/// themes, or `#light/#dark`. Returns (light, dark) as `0xrrggbb`.
+pub fn parse_tone_color(s: &str) -> Result<(u32, u32)> {
+    let hex = |h: &str| -> Result<u32> {
+        let h = h.trim();
+        let digits = h.strip_prefix('#').filter(|d| d.len() == 6 && d.chars().all(|c| c.is_ascii_hexdigit()));
+        let Some(d) = digits else { bail!("`{h}` is not a color like #1ed760") };
+        Ok(u32::from_str_radix(d, 16)?)
+    };
+    match s.split_once('/') {
+        Some((l, d)) => Ok((hex(l)?, hex(d)?)),
+        None => {
+            let c = hex(s)?;
+            Ok((c, c))
+        }
+    }
+}
+
+/// Check a whole `dashboard_tones` table: known tones and valid colors.
+pub fn check_tone_colors(tones: &BTreeMap<String, String>) -> Result<()> {
+    for (t, c) in tones {
+        if !TONES.contains(&t.as_str()) {
+            bail!("dashboard_tones: `{t}` is not a tone; tones are {}", TONES.join(", "));
+        }
+        parse_tone_color(c).with_context(|| format!("dashboard_tones.{t}"))?;
+    }
+    Ok(())
+}
 
 /// Largest snapshot (as JSON) a run may publish.
 pub const MAX_SNAPSHOT_BYTES: usize = 5 * 1024 * 1024;
@@ -50,14 +83,32 @@ pub const PRIMITIVES: &[Primitive] = &[
     Primitive { name: "row", required: &[], optional: &["children", "gap", "align", "wrap"], about: "children side by side" },
     Primitive { name: "grid", required: &["columns"], optional: &["children", "gap"], about: "children in `columns` equal columns" },
     Primitive { name: "card", required: &[], optional: &["children", "title", "subtitle", "gap", "tone"], about: "a raised surface with an optional title" },
-    Primitive { name: "text", required: &["text"], optional: &["style", "tone"], about: "a line or paragraph of text" },
-    Primitive { name: "stat", required: &["label", "value"], optional: &["detail", "tone"], about: "a big number with a label (KPI tile)" },
+    Primitive { name: "text", required: &["text"], optional: &["style", "tone", "url"], about: "a line or paragraph of text; with `url` the whole text is a link" },
+    Primitive {
+        name: "markdown",
+        required: &["text"],
+        optional: &[],
+        about: "simple markdown: `#`/`##`/`###` headings, `-` and `1.` lists, **bold**, *italic*, `code` and [links](https://…); blank lines separate paragraphs",
+    },
+    Primitive { name: "link", required: &["text", "url"], optional: &["style", "tone"], about: "a link that opens `url` (https, http or mailto) in the browser" },
+    Primitive { name: "stat", required: &["label", "value"], optional: &["detail", "tone", "trend", "url"], about: "a big number with a label (KPI tile); `trend` is a list of numbers drawn as a sparkline, `url` makes the tile a link" },
     Primitive { name: "badge", required: &["text"], optional: &["tone"], about: "a small pill" },
     Primitive { name: "meter", required: &["value"], optional: &["max", "tone", "label"], about: "a horizontal progress bar" },
     Primitive { name: "cell", required: &[], optional: &["value", "tone", "label", "outline", "size", "align"], about: "a heatmap or calendar cell; `value` 0–1 sets the intensity, `label` is shown inside (`align` start for calendar-style names)" },
-    Primitive { name: "table", required: &["columns", "rows"], optional: &[], about: "rows of values; columns are `{key, label, align?, style?}`; a row's `_tone` tints it and `_tooltip` explains it" },
+    Primitive {
+        name: "table",
+        required: &["columns", "rows"],
+        optional: &[],
+        about: "rows of values; columns are `{key, label, align?, style?}`; a row's `_tone` tints it and `_tooltip` explains it. A cell is text, a number, `{text, url?, tone?}` (a link or toned text) or `{spark: [numbers], tone?}` (a sparkline)",
+    },
     Primitive { name: "bars", required: &["items"], optional: &["max", "unit"], about: "a horizontal bar chart; items are `{label, value, tone?, detail?}`" },
-    Primitive { name: "chart", required: &["x", "series"], optional: &["kind", "unit", "height"], about: "a bar or line chart; `x` are labels, series are `{name, values, tone?}`" },
+    Primitive {
+        name: "chart",
+        required: &["x", "series"],
+        optional: &["kind", "unit", "height", "stacked", "min", "max", "tones"],
+        about: "a bar, line, pie or donut chart; `x` are labels, series are `{name, values, tone?}`. `stacked` stacks the series, `min`/`max` fix the value axis. Pie and donut take one series: one slice per `x` label, colored by `tones` (one per label) or c1–c8",
+    },
+    Primitive { name: "spark", required: &["values"], optional: &["kind", "tone", "min", "max", "label"], about: "a small inline trend (line or bar) without axes, e.g. next to a number" },
     Primitive { name: "tabs", required: &["tabs"], optional: &[], about: "tabs are `{label, children}`; one is shown at a time" },
     Primitive { name: "collapsible", required: &["title"], optional: &["children", "open", "detail"], about: "a section that opens on click" },
     Primitive { name: "divider", required: &[], optional: &[], about: "a horizontal line" },
@@ -109,6 +160,22 @@ pub struct Snapshot {
     /// automation's settings, not on the dashboard.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suggestions: Vec<Value>,
+    /// The body and suggestions as published, before components were
+    /// expanded, so the snapshot can be re-rendered with today's library.
+    /// Missing on snapshots made before Kiwi kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SnapshotSource>,
+    /// When the snapshot was last re-rendered ([`rerender`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rerendered_at: Option<String>,
+}
+
+/// A snapshot's unexpanded nodes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SnapshotSource {
+    pub body: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<Value>,
 }
 
 /// What a run hands to [`publish`].
@@ -152,6 +219,75 @@ pub fn finalize(paths: &Paths, automation: &str, run_id: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Delete old snapshots so at most `keep` remain (newest kept). Returns the
+/// run ids it removed.
+pub fn prune(paths: &Paths, automation: &str, keep: usize) -> Result<Vec<String>> {
+    let ids = snapshot_ids(paths, automation);
+    let mut removed = vec![];
+    for id in ids.into_iter().skip(keep.max(1)) {
+        std::fs::remove_file(snapshot_file(paths, automation, &id)).with_context(|| format!("removing snapshot {id}"))?;
+        removed.push(id);
+    }
+    Ok(removed)
+}
+
+/// Delete one snapshot. The run itself and its log stay.
+pub fn remove_snapshot(paths: &Paths, automation: &str, run_id: &str) -> Result<()> {
+    if !is_valid_name(automation) {
+        bail!("`{automation}` is not an automation name");
+    }
+    if !is_valid_run_id(run_id) {
+        bail!("`{run_id}` is not a run id");
+    }
+    let f = snapshot_file(paths, automation, run_id);
+    if !f.exists() {
+        bail!("`{automation}` has no snapshot from run `{run_id}`");
+    }
+    std::fs::remove_file(&f).with_context(|| format!("removing {}", f.display()))
+}
+
+/// Run ids are file names: no separators or dots.
+fn is_valid_run_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Expand a stored snapshot again from its source: library components as
+/// they are now (or the stored copy if one was removed from the library),
+/// local components as the run wrote them. Title, summary, run and creation
+/// time stay. Errors leave the stored snapshot untouched.
+pub fn rerender(paths: &Paths, automation: &str, run_id: &str) -> std::result::Result<Snapshot, Vec<String>> {
+    if !is_valid_name(automation) || !is_valid_run_id(run_id) {
+        return Err(vec![format!("no snapshot `{automation}`/`{run_id}`")]);
+    }
+    let old = load(paths, automation, run_id).map_err(|e| vec![format!("{e:#}")])?;
+    let Some(src) = old.source.clone() else {
+        return Err(vec!["this snapshot was made before Kiwi kept the source of snapshots, so it can't be re-rendered; rerun the automation instead".into()]);
+    };
+    let mut local = BTreeMap::new();
+    let mut fallback = BTreeMap::new();
+    for (n, c) in &old.components {
+        if c.origin == "local" {
+            local.insert(n.clone(), c.source.clone());
+        } else {
+            fallback.insert(n.clone(), c.source.clone());
+        }
+    }
+    let draft = Draft { title: old.title.clone(), summary: old.summary.clone(), body: src.body, components: local, suggestions: src.suggestions };
+    let mut snap = build_with(paths, automation, run_id, draft, fallback)?;
+    snap.created_at = old.created_at;
+    snap.rerendered_at = Some(chrono::Local::now().to_rfc3339());
+    write_atomic(&snapshot_file(paths, automation, run_id), &snap).map_err(|e| vec![format!("saving the snapshot failed: {e:#}")])?;
+    Ok(snap)
+}
+
+fn write_atomic(f: &Path, snap: &Snapshot) -> Result<()> {
+    std::fs::create_dir_all(f.parent().context("no parent folder")?)?;
+    let tmp = f.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(snap)?)?;
+    std::fs::rename(&tmp, f)?;
+    Ok(())
+}
+
 /// Drop a failed run's draft.
 pub fn discard_draft(paths: &Paths, automation: &str, run_id: &str) {
     let _ = std::fs::remove_file(draft_file(paths, automation, run_id));
@@ -169,6 +305,12 @@ pub fn snapshot_ids(paths: &Paths, automation: &str) -> Vec<String> {
     // Run ids start with a timestamp, so they sort by age.
     ids.sort_by(|a, b| b.cmp(a));
     ids
+}
+
+/// How dashboards are ordered in the app and `dashboards_list`: pinned
+/// first, then by `order` (unset last), then by title.
+pub fn sort_key(opts: &crate::automation::DashboardOpts, title: &str) -> (bool, i64, String) {
+    (!opts.pinned, opts.order.map_or(i64::MAX, i64::from), title.to_lowercase())
 }
 
 /// Automations that have at least one snapshot.
@@ -299,6 +441,9 @@ pub struct Expander<'a> {
     engine: rhai::Engine,
     library_dir: &'a Path,
     local: BTreeMap<String, String>,
+    /// Library components to use when the library no longer has them
+    /// (a snapshot's stored copies, when re-rendering).
+    fallback: BTreeMap<String, String>,
     compiled: BTreeMap<String, rhai::AST>,
     pub used: BTreeMap<String, ComponentCopy>,
     pub errors: Vec<String>,
@@ -306,7 +451,7 @@ pub struct Expander<'a> {
 
 impl<'a> Expander<'a> {
     pub fn new(library_dir: &'a Path, local: BTreeMap<String, String>) -> Self {
-        Self { engine: engine(), library_dir, local, compiled: BTreeMap::new(), used: BTreeMap::new(), errors: vec![] }
+        Self { engine: engine(), library_dir, local, fallback: BTreeMap::new(), compiled: BTreeMap::new(), used: BTreeMap::new(), errors: vec![] }
     }
 
     fn err(&mut self, path: &str, msg: impl AsRef<str>) {
@@ -322,7 +467,7 @@ impl<'a> Expander<'a> {
         }
         let (source, origin) = match self.local.get(name) {
             Some(s) => (s.clone(), "local"),
-            None => match library_source(self.library_dir, name) {
+            None => match library_source(self.library_dir, name).or_else(|| self.fallback.get(name).cloned()) {
                 Some(s) => (s, "library"),
                 None => return Ok(None),
             },
@@ -445,14 +590,18 @@ impl<'a> Expander<'a> {
                 "gap" | "size" => token(v, SIZES),
                 "style" => token(v, TEXT_STYLES),
                 "align" => token(v, ALIGNS),
+                "kind" if p.name == "spark" => token(v, SPARK_KINDS),
                 "kind" => token(v, CHART_KINDS),
+                "url" => url_error(v),
+                "values" | "trend" => numbers(v),
+                "tones" => (!v.as_array().is_some_and(|r| r.iter().all(|t| token(t, TONES).is_none()))).then(|| format!("must be a list of tones ({})", TONES.join(", "))),
                 "text" | "label" | "title" | "subtitle" | "detail" | "tooltip" | "unit" | "value" if p.name != "cell" && p.name != "meter" => {
                     (!is_texty(v)).then(|| format!("must be text or a number, got {}", short(v)))
                 }
-                "value" | "max" | "height" => (!v.is_number()).then(|| format!("must be a number, got {}", short(v))),
+                "value" | "max" | "min" | "height" => (!v.is_number()).then(|| format!("must be a number, got {}", short(v))),
                 "columns" if p.name == "grid" => (!v.as_u64().is_some_and(|n| (1..=24).contains(&n))).then(|| "must be a whole number from 1 to 24".to_string()),
                 "columns" => table_columns(v),
-                "rows" => (!v.as_array().is_some_and(|r| r.iter().all(Value::is_object))).then(|| "must be a list of objects".to_string()),
+                "rows" => table_rows(v),
                 "items" => (!v.as_array().is_some_and(|r| r.iter().all(|i| i.get("label").is_some_and(is_texty) && i.get("value").is_some_and(Value::is_number))))
                     .then(|| "must be a list of `{label, value}` with a number value".to_string()),
                 "x" => (!v.as_array().is_some_and(|r| r.iter().all(is_texty))).then(|| "must be a list of labels".to_string()),
@@ -463,7 +612,7 @@ impl<'a> Expander<'a> {
                 "automation" | "table" | "key" => v.as_str().is_none_or(|s| s.is_empty()).then(|| "must be a non-empty name".to_string()),
                 "options" => (!v.as_array().is_some_and(|r| r.iter().all(|o| o.get("label").is_some_and(is_texty) && o.get("value").is_some())))
                     .then(|| "must be a list of `{label, value}`".to_string()),
-                "open" | "wrap" => (!v.is_boolean()).then(|| "must be true or false".to_string()),
+                "open" | "wrap" | "stacked" => (!v.is_boolean()).then(|| "must be true or false".to_string()),
                 _ => None,
             };
             if let Some(m) = msg {
@@ -475,6 +624,19 @@ impl<'a> Expander<'a> {
                 if !is_valid_name(a) {
                     self.err(path, format!("`automation` `{a}` is not an automation name"));
                 }
+            }
+        }
+        if p.name == "chart" && matches!(node.get("kind").and_then(Value::as_str), Some("pie" | "donut")) {
+            if node.get("series").and_then(Value::as_array).is_some_and(|s| s.len() != 1) {
+                self.err(path, "pie and donut charts take exactly one series");
+            }
+            if node.get("stacked").is_some() {
+                self.err(path, "`stacked` is for bar and line charts");
+            }
+        }
+        if let (Some(lo), Some(hi)) = (node.get("min").and_then(Value::as_f64), node.get("max").and_then(Value::as_f64)) {
+            if lo >= hi {
+                self.err(path, "`min` must be less than `max`");
             }
         }
         if p.name == "cell" || p.name == "meter" {
@@ -497,6 +659,62 @@ fn token(v: &Value, allowed: &[&str]) -> Option<String> {
         Some(s) if allowed.contains(&s) => None,
         _ => Some(format!("must be one of {}, got {}", allowed.join(", "), short(v))),
     }
+}
+
+fn url_error(v: &Value) -> Option<String> {
+    match v.as_str() {
+        Some(u) if is_safe_url(u) => None,
+        _ => Some(format!("must be a link starting with {}, got {}", URL_SCHEMES.join(", "), short(v))),
+    }
+}
+
+/// Whether `u` is a link the app may open: https, http or mailto, nothing else.
+pub fn is_safe_url(u: &str) -> bool {
+    let lower = u.trim().to_ascii_lowercase();
+    URL_SCHEMES.iter().any(|s| lower.starts_with(s) && lower.len() > s.len()) && !u.chars().any(char::is_whitespace)
+}
+
+fn numbers(v: &Value) -> Option<String> {
+    (!v.as_array().is_some_and(|r| r.iter().all(|x| x.is_number() || x.is_null()))).then(|| "must be a list of numbers".to_string())
+}
+
+/// Rows are objects; a cell is a scalar, `{text, url?, tone?}` or `{spark, tone?}`.
+fn table_rows(v: &Value) -> Option<String> {
+    let Some(rows) = v.as_array() else { return Some("must be a list of objects".into()) };
+    for (i, r) in rows.iter().enumerate() {
+        let Some(r) = r.as_object() else { return Some("must be a list of objects".into()) };
+        for (k, c) in r {
+            if k.starts_with('_') {
+                continue;
+            }
+            let Some(o) = c.as_object() else { continue };
+            let bad = |m: String| Some(format!("row {i}, `{k}`: {m}"));
+            for f in o.keys() {
+                if !["text", "url", "tone", "spark"].contains(&f.as_str()) {
+                    return bad(format!("unknown cell field `{f}`; a cell is text, a number, `{{text, url?, tone?}}` or `{{spark, tone?}}`"));
+                }
+            }
+            match (o.get("text"), o.get("spark")) {
+                (Some(t), None) if is_texty(t) => {}
+                (None, Some(sp)) => {
+                    if let Some(m) = numbers(sp) {
+                        return bad(format!("`spark` {m}"));
+                    }
+                    if o.contains_key("url") {
+                        return bad("a spark cell can't have a `url`".into());
+                    }
+                }
+                _ => return bad("a cell object needs `text` (text or a number) or `spark`, not both".into()),
+            }
+            if let Some(m) = o.get("url").and_then(url_error) {
+                return bad(format!("`url` {m}"));
+            }
+            if let Some(m) = o.get("tone").and_then(|t| token(t, TONES)) {
+                return bad(format!("`tone` {m}"));
+            }
+        }
+    }
+    None
 }
 
 fn table_columns(v: &Value) -> Option<String> {
@@ -530,7 +748,12 @@ fn short(v: &Value) -> String {
 
 /// Expand and validate a draft. Errors list every problem with its path.
 pub fn build(paths: &Paths, automation: &str, run_id: &str, draft: Draft) -> std::result::Result<Snapshot, Vec<String>> {
+    build_with(paths, automation, run_id, draft, BTreeMap::new())
+}
+
+fn build_with(paths: &Paths, automation: &str, run_id: &str, draft: Draft, fallback: BTreeMap<String, String>) -> std::result::Result<Snapshot, Vec<String>> {
     let mut errors = vec![];
+    let source = SnapshotSource { body: draft.body.clone(), suggestions: draft.suggestions.clone() };
     if draft.title.trim().is_empty() {
         errors.push("title: must not be empty".to_string());
     }
@@ -541,6 +764,7 @@ pub fn build(paths: &Paths, automation: &str, run_id: &str, draft: Draft) -> std
     }
     let library_dir = paths.components_dir();
     let mut x = Expander::new(&library_dir, draft.components);
+    x.fallback = fallback;
     let body = x.expand_all(&draft.body, "body");
     errors.extend(std::mem::take(&mut x.errors));
     if body.is_empty() && errors.is_empty() {
@@ -568,6 +792,8 @@ pub fn build(paths: &Paths, automation: &str, run_id: &str, draft: Draft) -> std
         body,
         components: x.used,
         suggestions,
+        source: Some(source),
+        rerendered_at: None,
     };
     if errors.is_empty() {
         let size = serde_json::to_string(&snap).map(|s| s.len()).unwrap_or(0);
@@ -605,15 +831,7 @@ fn find_type(nodes: &[Value], kind: &str, path: &str, out: &mut Vec<String>) {
 /// Validate a draft and save it as the run's draft snapshot.
 pub fn publish(paths: &Paths, automation: &str, run_id: &str, draft: Draft) -> std::result::Result<Snapshot, Vec<String>> {
     let snap = build(paths, automation, run_id, draft)?;
-    let f = draft_file(paths, automation, run_id);
-    let res = (|| -> Result<()> {
-        std::fs::create_dir_all(f.parent().unwrap())?;
-        let tmp = f.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&snap)?)?;
-        std::fs::rename(&tmp, &f)?;
-        Ok(())
-    })();
-    match res {
+    match write_atomic(&draft_file(paths, automation, run_id), &snap) {
         Ok(()) => Ok(snap),
         Err(e) => Err(vec![format!("saving the snapshot failed: {e:#}")]),
     }
@@ -655,6 +873,11 @@ fn outline_node(n: &Value, depth: usize, s: &mut String) {
         .iter()
         .filter_map(|k| n.get(*k))
         .map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))
+        .map(|t| {
+            let first = t.lines().next().unwrap_or("");
+            let cut: String = first.chars().take(60).collect();
+            if cut.len() < t.len() { format!("{cut}…") } else { cut }
+        })
         .collect::<Vec<_>>()
         .join(" · ");
     let extra = match ty {
@@ -794,6 +1017,121 @@ fn render(props) {
         assert!(errs.join(" ").contains("deeper"), "{errs:?}");
         assert!(write_library(&p.components_dir(), "text", "fn render(p) { () }").is_err());
         assert!(write_library(&p.components_dir(), "bad", "fn draw(p) { () }").is_err());
+    }
+
+    #[test]
+    fn links_markdown_sparks_and_charts() {
+        let (_d, p) = paths();
+        let ok = Draft {
+            title: "x".into(),
+            body: vec![
+                json!({ "type": "link", "text": "PR #12", "url": "https://github.com/a/b/pull/12" }),
+                json!({ "type": "text", "text": "mail", "url": "mailto:me@example.com" }),
+                json!({ "type": "markdown", "text": "# Hi\n- **one** [two](https://x.y)" }),
+                json!({ "type": "stat", "label": "Hours", "value": 31, "trend": [1, 2, null, 4], "url": "https://x.y" }),
+                json!({ "type": "spark", "values": [1, 3, 2], "kind": "bar", "tone": "c2", "min": 0 }),
+                json!({ "type": "chart", "x": ["a", "b"], "series": [{ "name": "s", "values": [1, 2] }, { "name": "t", "values": [3, 4] }], "stacked": true, "min": 0, "max": 10 }),
+                json!({ "type": "chart", "kind": "donut", "x": ["a", "b"], "series": [{ "name": "s", "values": [1, 2] }], "tones": ["c1", "warn"] }),
+                json!({ "type": "table", "columns": [{ "key": "pr" }, { "key": "trend" }], "rows": [
+                    { "pr": { "text": "#12", "url": "https://x.y/12", "tone": "good" }, "trend": { "spark": [1, 2, 3] }, "_tone": "warn" },
+                    { "pr": "plain", "trend": 3 }
+                ]}),
+            ],
+            ..Default::default()
+        };
+        build(&p, "a", "r", ok).unwrap();
+
+        let bad = Draft {
+            title: "x".into(),
+            body: vec![
+                json!({ "type": "link", "text": "x", "url": "javascript:alert(1)" }),
+                json!({ "type": "link", "text": "x", "url": "file:///etc/passwd" }),
+                json!({ "type": "chart", "kind": "pie", "x": ["a"], "series": [{ "values": [1] }, { "values": [2] }] }),
+                json!({ "type": "chart", "x": ["a"], "series": [{ "values": [1] }], "min": 5, "max": 1 }),
+                json!({ "type": "spark", "values": ["a"], "kind": "pie" }),
+                json!({ "type": "table", "columns": [{ "key": "a" }], "rows": [{ "a": { "text": "x", "url": "ftp://x" } }] }),
+                json!({ "type": "table", "columns": [{ "key": "a" }], "rows": [{ "a": { "label": "x" } }] }),
+                json!({ "type": "chart", "x": ["a"], "series": [{ "values": [1] }], "tones": ["red"] }),
+            ],
+            ..Default::default()
+        };
+        let all = build(&p, "a", "r", bad).unwrap_err().join("\n");
+        assert!(all.contains("body[0] (link): `url` must be a link"), "{all}");
+        assert!(all.contains("body[1] (link): `url` must be a link"), "{all}");
+        assert!(all.contains("body[2] (chart): pie and donut charts take exactly one series"), "{all}");
+        assert!(all.contains("body[3] (chart): `min` must be less than `max`"), "{all}");
+        assert!(all.contains("body[4] (spark): `values` must be a list of numbers"), "{all}");
+        assert!(all.contains("body[4] (spark): `kind` must be one of line, bar"), "{all}");
+        assert!(all.contains("body[5] (table): `rows` row 0, `a`: `url`"), "{all}");
+        assert!(all.contains("body[6] (table): `rows` row 0, `a`: unknown cell field `label`"), "{all}");
+        assert!(all.contains("body[7] (chart): `tones` must be a list of tones"), "{all}");
+    }
+
+    #[test]
+    fn rerender_remove_and_prune() {
+        let (_d, p) = paths();
+        write_library(&p.components_dir(), "kpi", "fn render(props) { #{ type: \"stat\", label: props.label, value: props.n } }").unwrap();
+        for id in ["261201-090000-aaaa", "261208-090000-bbbb", "261215-090000-cccc"] {
+            let draft = Draft {
+                title: format!("Week {id}"),
+                body: vec![json!({ "type": "kpi", "label": "Hours", "n": 3 }), json!({ "type": "heat", "minutes": [30] })],
+                components: [("heat".to_string(), HEAT.to_string())].into(),
+                ..Default::default()
+            };
+            publish(&p, "weekly", id, draft).unwrap();
+            assert!(finalize(&p, "weekly", id).unwrap());
+        }
+
+        // Re-render picks up today's library; local components stay as written.
+        write_library(&p.components_dir(), "kpi", "fn render(props) { #{ type: \"text\", text: props.label } }").unwrap();
+        let before = load(&p, "weekly", "261215-090000-cccc").unwrap();
+        let snap = rerender(&p, "weekly", "261215-090000-cccc").unwrap();
+        assert_eq!(snap.body[0]["type"], "text");
+        assert_eq!(snap.body[1]["children"][0]["type"], "cell");
+        assert_eq!(snap.created_at, before.created_at);
+        assert!(snap.rerendered_at.is_some());
+        assert_eq!(load(&p, "weekly", "261215-090000-cccc").unwrap().body[0]["type"], "text");
+
+        // A component removed from the library falls back to the stored copy.
+        remove_library(&p.components_dir(), "kpi").unwrap();
+        let snap = rerender(&p, "weekly", "261208-090000-bbbb").unwrap();
+        assert_eq!(snap.body[0]["type"], "stat");
+        assert_eq!(snap.components["kpi"].origin, "library");
+
+        // A snapshot without source can't be re-rendered.
+        let mut old = load(&p, "weekly", "261201-090000-aaaa").unwrap();
+        old.source = None;
+        write_atomic(&snapshot_file(&p, "weekly", "261201-090000-aaaa"), &old).unwrap();
+        assert!(rerender(&p, "weekly", "261201-090000-aaaa").unwrap_err()[0].contains("can't be re-rendered"));
+
+        remove_snapshot(&p, "weekly", "261208-090000-bbbb").unwrap();
+        assert!(remove_snapshot(&p, "weekly", "261208-090000-bbbb").is_err());
+        assert!(remove_snapshot(&p, "weekly", "../x").is_err());
+        assert_eq!(snapshot_ids(&p, "weekly"), ["261215-090000-cccc", "261201-090000-aaaa"]);
+
+        assert_eq!(prune(&p, "weekly", 1).unwrap(), ["261201-090000-aaaa"]);
+        assert_eq!(snapshot_ids(&p, "weekly"), ["261215-090000-cccc"]);
+    }
+
+    #[test]
+    fn tone_colors() {
+        assert_eq!(parse_tone_color("#1ed760").unwrap(), (0x1ed760, 0x1ed760));
+        assert_eq!(parse_tone_color("#52525b/#A1A1AA").unwrap(), (0x52525b, 0xa1a1aa));
+        assert!(parse_tone_color("red").is_err());
+        assert!(parse_tone_color("#12345").is_err());
+        let ok: BTreeMap<String, String> = [("c1".to_string(), "#112233".to_string())].into();
+        assert!(check_tone_colors(&ok).is_ok());
+        let bad: BTreeMap<String, String> = [("purple".to_string(), "#112233".to_string())].into();
+        assert!(check_tone_colors(&bad).is_err());
+    }
+
+    #[test]
+    fn safe_urls() {
+        assert!(is_safe_url("https://github.com/x"));
+        assert!(is_safe_url("HTTP://x.y"));
+        assert!(!is_safe_url("https://"));
+        assert!(!is_safe_url("javascript:alert(1)"));
+        assert!(!is_safe_url("https://x.y/a b"));
     }
 
     #[test]

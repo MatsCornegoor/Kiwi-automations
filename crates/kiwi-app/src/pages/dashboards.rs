@@ -1,5 +1,6 @@
-//! A dashboard: the snapshots its automation publishes, with a history strip,
-//! actions and lookup picks. Opened from the Automations page.
+//! Dashboards: the list of every automation's dashboard (pinned first), and
+//! one dashboard: the snapshots its automation publishes, with a history
+//! strip, actions and lookup picks.
 
 use crate::app::{KiwiApp, Msg, Page};
 use crate::dashview::{self, Event, View};
@@ -27,6 +28,29 @@ pub struct DashboardsState {
     suggest: Option<(String, String, Vec<Value>)>,
     suggest_lookups: HashMap<String, Map<String, Value>>,
     suggest_at: Option<Instant>,
+    /// The Dashboards page's cards, and when they were read.
+    index: Vec<IndexEntry>,
+    index_at: Option<Instant>,
+    /// The snapshot (run id) the user asked to delete, awaiting confirmation.
+    confirm_delete: Option<String>,
+}
+
+/// A dashboard in the sidebar and on the Dashboards page.
+#[derive(Clone)]
+pub struct DashboardEntry {
+    pub automation: String,
+    pub title: String,
+    pub pinned: bool,
+    /// False when the automation is gone but its snapshots remain.
+    pub exists: bool,
+}
+
+/// A Dashboards page card: the entry plus its latest snapshot.
+#[derive(Clone)]
+struct IndexEntry {
+    entry: DashboardEntry,
+    snapshots: usize,
+    latest: Option<(String, String, Option<String>)>,
 }
 
 
@@ -38,6 +62,102 @@ pub fn run_time(run_id: &str) -> String {
 }
 
 impl KiwiApp {
+    /// Every dashboard, sorted as `dashboards_list` sorts them: pinned, then
+    /// `order`, then title. Includes automations that were removed but left
+    /// snapshots behind.
+    pub fn dashboard_list(&self) -> Vec<DashboardEntry> {
+        let mut out: Vec<(DashboardEntry, (bool, i64, String))> = self
+            .automations
+            .iter()
+            .filter_map(|a| {
+                let opts = a.meta.dashboard.clone()?;
+                let title = a.dashboard_title().unwrap_or_else(|| a.name.clone());
+                let key = dashboard::sort_key(&opts, &title);
+                Some((DashboardEntry { automation: a.name.clone(), title, pinned: opts.pinned, exists: true }, key))
+            })
+            .collect();
+        if let Some(env) = &self.env {
+            for n in dashboard::automations_with_snapshots(&env.paths) {
+                if !out.iter().any(|(e, _)| e.automation == n) {
+                    let key = dashboard::sort_key(&Default::default(), &n);
+                    out.push((DashboardEntry { automation: n.clone(), title: n, pinned: false, exists: false }, key));
+                }
+            }
+        }
+        out.sort_by(|a, b| a.1.cmp(&b.1));
+        out.into_iter().map(|(e, _)| e).collect()
+    }
+
+    /// The Dashboards page: one card per dashboard with its latest snapshot.
+    pub fn page_dashboards(&mut self, ui: &mut Ui) {
+        let Some(env) = self.env.clone() else { return };
+        widgets::page_title(ui, "Dashboards", Some("What your automations report, newest snapshot first."));
+        if self.dashboards.index_at.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
+            self.dashboards.index_at = Some(Instant::now());
+            self.dashboards.index = self
+                .dashboard_list()
+                .into_iter()
+                .map(|entry| {
+                    let ids = dashboard::snapshot_ids(&env.paths, &entry.automation);
+                    let latest = ids.first().and_then(|id| dashboard::load(&env.paths, &entry.automation, id).ok()).map(|s| (s.run_id, s.title, s.summary));
+                    IndexEntry { entry, snapshots: ids.len(), latest }
+                })
+                .collect();
+        }
+        let index = self.dashboards.index.clone();
+        if index.is_empty() {
+            widgets::card(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(20.0);
+                    ui.label("No dashboards yet.");
+                    ui.weak("Give an automation a `dashboard:` and every run adds a snapshot here. Ask Claude Code to make one.");
+                    ui.add_space(20.0);
+                });
+            });
+            return;
+        }
+        let mut open = None;
+        ui.spacing_mut().item_spacing.y = 10.0;
+        for d in &index {
+            widgets::card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&d.entry.title).size(15.0).family(widgets::semibold()));
+                            if d.entry.pinned {
+                                widgets::tag(ui, "pinned", widgets::pal(ui).muted_fg);
+                            }
+                            if !d.entry.exists {
+                                widgets::tag(ui, "automation removed", ERR);
+                            }
+                        });
+                        match &d.latest {
+                            Some((id, title, summary)) => {
+                                ui.label(title);
+                                if let Some(s) = summary {
+                                    ui.weak(s);
+                                }
+                                ui.weak(format!("{} · {} snapshot{}", run_time(id), d.snapshots, if d.snapshots == 1 { "" } else { "s" }));
+                            }
+                            None => {
+                                ui.weak("No snapshot yet. Run the automation to make the first one.");
+                            }
+                        }
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Open").clicked() {
+                            open = Some(d.entry.automation.clone());
+                        }
+                    });
+                });
+            });
+        }
+        if let Some(n) = open {
+            self.open_dashboard(&n);
+        }
+    }
+
     /// The lookup picks the latest snapshot suggested, for the automation
     /// editor. Nothing when there are none.
     pub fn suggestions_section(&mut self, ui: &mut Ui, name: &str) {
@@ -109,8 +229,8 @@ impl KiwiApp {
 
     pub fn page_dashboard(&mut self, ui: &mut Ui, name: &str) {
         let Some(env) = self.env.clone() else { return };
-        if widgets::back_link(ui, "Automations").clicked() {
-            self.page = Page::Automations;
+        if widgets::back_link(ui, "Dashboards").clicked() {
+            self.page = Page::Dashboards;
             return;
         }
         ui.add_space(6.0);
@@ -266,13 +386,35 @@ impl KiwiApp {
         });
         let events = std::mem::take(&mut view.events);
 
-        // Footer: where it came from, and local components to promote.
+        // Footer: where it came from, local components to promote, and
+        // re-render / delete for this snapshot.
         ui.add_space(18.0);
         let mut promote = None;
+        let mut rerender = false;
+        let mut delete = false;
         ui.horizontal_wrapped(|ui| {
             ui.weak(format!("Run {run_id}"));
+            if let Some(at) = &snap.rerendered_at {
+                ui.weak(format!("· re-rendered {}", at.get(..16).unwrap_or(at).replace('T', " ")));
+            }
             if ui.small_button("Open run").clicked() {
                 self.open_run(&run_id);
+            }
+            if snap.source.is_some()
+                && ui.small_button("Re-render").on_hover_text("Draw this snapshot again with today's component library. The data stays as the run computed it.").clicked()
+            {
+                rerender = true;
+            }
+            if self.dashboards.confirm_delete.as_deref() == Some(run_id.as_str()) {
+                ui.colored_label(ERR, "Delete this snapshot? The run stays.");
+                if ui.small_button("Delete").clicked() {
+                    delete = true;
+                }
+                if ui.small_button("Cancel").clicked() {
+                    self.dashboards.confirm_delete = None;
+                }
+            } else if ui.small_button("Delete snapshot").clicked() {
+                self.dashboards.confirm_delete = Some(run_id.clone());
             }
             for (cname, c) in &snap.components {
                 ui.weak("·");
@@ -282,6 +424,24 @@ impl KiwiApp {
                 }
             }
         });
+        if rerender {
+            match dashboard::rerender(&env.paths, name, &run_id) {
+                Ok(_) => self.toast("Re-rendered with today's components", false),
+                Err(errors) => self.toast(format!("Not re-rendered: {}", errors.join("; ")), true),
+            }
+            self.dashboards.loaded = None;
+            self.dashboards.titles.remove(&(name.to_string(), run_id.clone()));
+        }
+        if delete {
+            self.dashboards.confirm_delete = None;
+            match dashboard::remove_snapshot(&env.paths, name, &run_id) {
+                Ok(()) => self.toast("Snapshot deleted", false),
+                Err(e) => self.toast(format!("{e:#}"), true),
+            }
+            self.dashboards.loaded = None;
+            self.dashboards.selected.remove(name);
+            self.dashboards.index_at = None;
+        }
         if let Some((cname, source)) = promote {
             match dashboard::write_library(&env.paths.components_dir(), &cname, &source) {
                 Ok(_) => self.toast(format!("Added {cname} to the component library"), false),

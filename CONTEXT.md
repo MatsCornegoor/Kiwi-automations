@@ -60,6 +60,10 @@ The shared set of components every dashboard can use; changed only deliberately 
 **Local component**:
 A component defined inside one dashboard by the run that produced it; it can be promoted into the component library.
 
+**Re-render**:
+Expanding a stored snapshot again from the nodes its run published, with today's component library; the data is not recomputed.
+_Avoid_: refresh, rerun (a rerun is a new run)
+
 **Promote**:
 Copying a local component into the component library so other dashboards can use it.
 
@@ -81,11 +85,13 @@ _Avoid_: raw colors, pixel values
 - A **Snapshot** may suggest rows for a **Lookup table** (its suggestions, shown with the automation's settings rather than on the **Dashboard**); picking one changes the table, not the frozen **Snapshot**
 - A **Dashboard action** reads **Lookup tables** as they are when clicked, not as they were when the snapshot was made
 - A **Component** is either in the **Component library** or a **Local component** of one **Snapshot**
-- A **Snapshot** keeps a copy of every **Component** it uses, so it always looks as it did when produced
+- A **Snapshot** keeps a copy of every **Component** it uses, so it always looks as it did when produced, until it is **Re-rendered**
+- A **Snapshot** can be deleted; its **Run** stays
+- **Style tokens** keep their names in a **Snapshot**; the colors behind tone tokens come from the user's settings when it is drawn
 - A **Component** is a tree of **Primitives** styled only with **Style tokens**
 
 ## Flagged ambiguities
 
 - "connector" — means both a Kiwi **Connector** and a **Claude.ai connector**; resolved: two distinct terms, a run uses a claude.ai connector only when its automation names the allowed tools.
 - "embed HTML + JS in the app" — Kiwi is a native egui app, not Electron; resolved: dashboards are drawn natively from a spec, not as embedded web pages.
-- "logic code" — resolved into three kinds: computing data (in the run), interaction while viewing (inside components), side effects (Kiwi actions/scripts, never dashboard code).
+- "logic code" — resolved into three kinds: computing data (in the run), interaction while viewing (the app's built-in interactive primitives: tabs, collapsibles, tooltips, links, actions and lookup picks; components run once, at publish, and can't respond to the user), side effects (Kiwi actions/scripts, never dashboard code).
