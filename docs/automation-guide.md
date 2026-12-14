@@ -97,9 +97,19 @@ Names are as `claude mcp list` shows them, without `claude.ai `. The connectors 
 
 ## Dashboards
 
-An automation with `dashboard:` gets a page in the Kiwi app (Dashboards). Every successful run adds a **snapshot**: the run publishes it with the `snapshot_publish` tool of the in-run `kiwi_dashboard` MCP server, following the bundled `kiwi-dashboard` skill. A run that publishes no snapshot fails, and a failed run's snapshot is dropped. Snapshots are frozen: Kiwi stores the data and every component used.
+An automation with `dashboard:` gets a page in the Kiwi app, listed on the Dashboards page in the sidebar. Every successful run adds a **snapshot**: the run publishes it with the `snapshot_publish` tool of the in-run `kiwi_dashboard` MCP server, following the bundled `kiwi-dashboard` skill. A run that publishes no snapshot fails, and a failed run's snapshot is dropped. Snapshots are frozen: Kiwi stores the data and every component used.
 
-- **Primitives** (`primitives_list`): layout, card, text, stat, badge, meter, cell, table, bars, chart, tabs, collapsible, and `action` and `lookup_pick` for user input. Style is tokens only: tones, sizes and text styles.
+```yaml
+dashboard:
+  title: Work overview   # name in the app (default: the automation's name)
+  pinned: true           # first on the Dashboards page, and its own entry in the sidebar
+  order: 1               # sort position (lower first; then by title)
+  keep: 26               # keep only the newest 26 snapshots (default: all)
+```
+
+- **Primitives** (`primitives_list`): layout, card, text, markdown, link, stat (with an optional `trend` sparkline), badge, meter, cell, table (cells can be links or sparklines), bars, chart (bar, line, stacked, pie, donut, fixed `min`/`max`), spark, tabs, collapsible, and `action` and `lookup_pick` for user input. Links take `https://`, `http://` or `mailto:` only. Style is tokens only: tones, sizes and text styles.
+- **Tone colors** are Kiwi's own unless you set them: `settings_set` with `dashboard_tones.<tone>` = `"#rrggbb"` (or `"#light/#dark"`), or `dashboard_tones` = an object of them. Snapshots store tone names, so a change recolors every dashboard, old snapshots included.
+- **Managing snapshots**: `snapshot_get` reads one, `snapshot_rerender` expands one again with today's component library (the data isn't recomputed; rerun the automation for that), and `snapshot_remove` deletes one (ask the user first). The app has the same buttons under each snapshot.
 - **Components** are Rhai scripts with `fn render(props)` that return nodes. A run can define local ones. The **component library** (`components_list`, `component_write`, `component_test`, `component_promote`) changes only when the user asks, never from a run.
 - An **action** node is a button that starts another automation with the node's `input` as its item (`{{ item.* }}`). Clicking it is the user's confirmation, so the snapshot should show exactly what it will do. The button shows the run's status and is disabled after a successful run.
 - A **lookup_pick** node lets the user set a row of a **lookup table** (`lookups_list`, `lookup_get`, `lookup_set`). They go in the snapshot's `suggestions`, not its body, and show on the automation's Edit page. The pick changes the table, not the snapshot. Actions read tables as they are when clicked.

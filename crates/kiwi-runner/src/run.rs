@@ -244,7 +244,16 @@ pub fn execute(env: &Env, req: &RunRequest, mut run: Run) -> Result<Run> {
         let name = &req.automation.name;
         if run.status == RunStatus::Succeeded {
             match kiwi_core::dashboard::finalize(&env.paths, name, &run.id) {
-                Ok(true) => log.line("dashboard snapshot saved"),
+                Ok(true) => {
+                    log.line("dashboard snapshot saved");
+                    if let Some(keep) = req.automation.meta.dashboard.as_ref().and_then(|d| d.keep) {
+                        match kiwi_core::dashboard::prune(&env.paths, name, keep as usize) {
+                            Ok(gone) if !gone.is_empty() => log.line(format!("removed {} old snapshot(s) (dashboard.keep = {keep})", gone.len())),
+                            Ok(_) => {}
+                            Err(e) => log.line(format!("removing old snapshots: {e:#}")),
+                        }
+                    }
+                }
                 Ok(false) => {
                     run.status = RunStatus::Failed;
                     run.reason = Some("no dashboard snapshot was published (snapshot_publish)".into());

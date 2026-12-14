@@ -26,14 +26,17 @@ Every node is `{ "type": "<primitive or component>", ...fields }`, and any node 
 | `column` / `row` | children, gap, (row: align, wrap) | layout |
 | `grid` | columns*, children, gap | tiles, heatmaps (one cell per column) |
 | `card` | children, title, subtitle, tone | a section on a raised surface |
-| `text` | text*, style, tone | headings, notes |
-| `stat` | label*, value*, detail, tone | KPI tiles |
+| `text` | text*, style, tone, url | headings, notes; with `url` the text is a link |
+| `markdown` | text* | longer notes: `#`/`##`/`###`, `-` and `1.` lists, **bold**, *italic*, `code`, [links](https://…) |
+| `link` | text*, url*, style, tone | a link to a PR, issue or task |
+| `stat` | label*, value*, detail, tone, trend, url | KPI tiles; `trend` (numbers) adds a sparkline, `url` makes the tile a link |
 | `badge` | text*, tone | status pills |
 | `meter` | value*, max, tone, label | progress or budget |
 | `cell` | value (0–1), tone, label, outline | heatmap cells |
-| `table` | columns* `{key, label, align, style}`, rows* | details; a row's `_tone` tints it, `_tooltip` explains it |
+| `table` | columns* `{key, label, align, style}`, rows* | details; a row's `_tone` tints it, `_tooltip` explains it. A cell is text, a number, `{text, url?, tone?}` (link or toned text) or `{spark: [numbers], tone?}` |
 | `bars` | items* `{label, value, tone, detail}`, max, unit | ranking, hours per project |
-| `chart` | x* (labels), series* `{name, values, tone}`, kind (bar/line), unit | values over time |
+| `chart` | x* (labels), series* `{name, values, tone}`, kind (bar/line/pie/donut), unit, stacked, min, max, tones, height | values over time; `stacked` stacks series, `min`/`max` fix the axis. Pie/donut: one series, a slice per `x` label, `tones` per slice |
+| `spark` | values*, kind (line/bar), tone, min, max, label | a compact trend without axes |
 | `tabs` | tabs* `{label, children}` | alternative views, e.g. per week |
 | `collapsible` | title*, children, open, detail | details hidden by default |
 | `divider`, `spacer` | size | separation |
@@ -63,6 +66,8 @@ fn render(props) {
     #{ type: "column", gap: "xs", children: rows }
 }
 ```
+
+Links (`url`) must start with `https://`, `http://` or `mailto:`; anything else is rejected. Tone colors are set by the user (`dashboard_tones` setting), so keep using tone names.
 
 Rhai notes: maps are `#{ key: value }`, arrays are `[...]`, use `+=` or `push` to grow them, `to_string()` turns a number into text, and integer division truncates, so write `60.0`. There is no file, network or time access.
 

@@ -123,6 +123,17 @@ pub struct DashboardOpts {
     /// The dashboard's name in the app (default: the automation's name).
     #[serde(default)]
     pub title: Option<String>,
+    /// Pinned dashboards come first on the Dashboards page and get their
+    /// own entry in the sidebar.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    /// Sort position on the Dashboards page (lower first; then by title).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<i32>,
+    /// Keep only this many snapshots; older ones are deleted when a new one
+    /// is saved. Unset keeps them all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -479,6 +490,9 @@ impl Automation {
         }
         if let Some(g) = &self.meta.missed_run_grace {
             humantime::parse_duration(g).context("missed_run_grace")?;
+        }
+        if self.meta.dashboard.as_ref().and_then(|d| d.keep) == Some(0) {
+            bail!("dashboard.keep must be at least 1 (leave it out to keep every snapshot)");
         }
         if let Some(t) = &self.meta.claude.timeout {
             humantime::parse_duration(t).context("claude.timeout")?;
@@ -1019,6 +1033,15 @@ pub fn to_markdown(meta: &Meta, prompt: &str) -> String {
     if let Some(d) = &meta.dashboard {
         let mut dm = Mapping::new();
         opt(&mut dm, "title", &d.title);
+        if d.pinned {
+            dm.insert(s("pinned"), Y::Bool(true));
+        }
+        if let Some(o) = d.order {
+            dm.insert(s("order"), Y::Number(o.into()));
+        }
+        if let Some(k) = d.keep {
+            dm.insert(s("keep"), Y::Number(k.into()));
+        }
         m.insert(s("dashboard"), Y::Mapping(dm));
     }
     if !meta.claude_ai_connectors.is_empty() {
@@ -1105,6 +1128,19 @@ mod form_tests {
         assert!(Automation::parse(Path::new("w.md"), &text.replace("[list_events]", "[]")).is_err());
         assert!(Automation::parse(Path::new("w.md"), &text.replace("[list_events]", "[\"*\"]")).is_err());
         assert_eq!(claude_ai_server("claude.ai Google Calendar"), "claude_ai_Google_Calendar");
+    }
+
+    #[test]
+    fn dashboard_options_roundtrip() {
+        let text = "---\nprojects: none\ndashboard:\n  title: Weekly\n  pinned: true\n  order: 2\n  keep: 12\n---\nGo\n";
+        let a = Automation::parse(Path::new("w.md"), text).unwrap();
+        let d = a.meta.dashboard.clone().unwrap();
+        assert!(d.pinned);
+        assert_eq!((d.order, d.keep), (Some(2), Some(12)));
+        let back = Automation::parse(Path::new("w.md"), &to_markdown(&a.meta, &a.prompt)).unwrap();
+        assert_eq!(back.meta.dashboard, a.meta.dashboard);
+        assert!(Automation::parse(Path::new("w.md"), &text.replace("keep: 12", "keep: 0")).is_err());
+        assert!(Automation::parse(Path::new("w.md"), &text.replace("keep: 12", "colour: red")).is_err());
     }
 
     #[test]
