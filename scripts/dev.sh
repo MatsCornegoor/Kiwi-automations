@@ -3,6 +3,8 @@
 #
 #   scripts/dev.sh            build and open the app on the dev instance
 #   scripts/dev.sh --fake     use a fake `claude` that streams a scripted session (free, fast)
+#   scripts/dev.sh --signed-out   --fake, with an expired Claude sign-in (signing in is faked too)
+#   scripts/dev.sh --expiring     --fake, with a sign-in that ends in two days
 #   scripts/dev.sh --watch    rebuild + relaunch on Rust changes (needs cargo-watch)
 #   scripts/dev.sh --headless run the engine without the app (`kiwi up`)
 #   scripts/dev.sh --reset    wipe the dev instance first
@@ -13,14 +15,16 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DEV="${KIWI_DEV_DIR:-$REPO/.dev}"
-FAKE=0 WATCH=0 RESET=0 HEADLESS=0
+SIGN_IN= FAKE=0 WATCH=0 RESET=0 HEADLESS=0
 for arg in "$@"; do
   case "$arg" in
     --fake) FAKE=1 ;;
+    --signed-out) FAKE=1 SIGN_IN=out ;;
+    --expiring) FAKE=1 SIGN_IN=expiring ;;
     --watch) WATCH=1 ;;
     --reset) RESET=1 ;;
     --headless) HEADLESS=1 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg" >&2; exit 1 ;;
   esac
 done
@@ -217,6 +221,21 @@ EOF
 if [[ $FAKE == 1 ]]; then
   cat > "$DEV/fake-claude" <<'EOF'
 #!/bin/sh
+# The sign-in: `out`, `expiring`, or nothing for signed in.
+state="$(dirname "$0")/fake-sign-in"
+if [ "$1 $2" = "auth login" ]; then sleep 4; rm -f "$state"; exit 0; fi
+if [ "$1 $2" = "auth status" ]; then
+  case "$(cat "$state" 2>/dev/null)" in
+    out) echo '{"loggedIn":false,"loginExpiresAt":null}'; exit 1 ;;
+    expiring) echo '{"loggedIn":true,"loginExpiresAt":"'"$(date -u -v+50H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+50 hours' +%Y-%m-%dT%H:%M:%SZ)"'"}' ;;
+    *) echo '{"loggedIn":true,"loginExpiresAt":null}' ;;
+  esac
+  exit 0
+fi
+if [ "$(cat "$state" 2>/dev/null)" = out ]; then
+  echo '{"type":"result","subtype":"success","is_error":true,"total_cost_usd":0,"num_turns":1,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed (fake)."}'
+  exit 1
+fi
 sid=$(uuidgen | tr 'A-Z' 'a-z')
 emit() { printf '%s\n' "$1"; sleep "${2:-0.6}"; }
 emit '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"fake-claude","tools":["Read","Edit","Bash"],"mcp_servers":[]}'
@@ -233,6 +252,7 @@ emit '{"type":"assistant","message":{"content":[{"type":"text","text":"Fixed add
 emit '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"num_turns":4,"result":"Fixed add() (fake session).","session_id":"'"$sid"'","permission_denials":[{"tool_name":"Bash"}]}' 0
 EOF
   chmod +x "$DEV/fake-claude"
+  if [[ -n $SIGN_IN ]]; then echo "$SIGN_IN" > "$DEV/fake-sign-in"; else rm -f "$DEV/fake-sign-in"; fi
   grep -q '^claude_bin' "$KIWI_CONFIG_DIR/kiwi.toml" || sed -i.bak "1i\\
 claude_bin = \"$DEV/fake-claude\"
 " "$KIWI_CONFIG_DIR/kiwi.toml"
