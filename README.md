@@ -26,10 +26,10 @@ Requirements: Claude Code (`claude`) logged in, `git`, and macOS 11 or later. On
 | Page | What you do there |
 |---|---|
 | **Automations** | Turn automations on and off, run them now, and create or edit them in a form: when (manual, schedule, or connector items), where (projects), Claude settings (connectors, skill, model, budget, isolation, permissions), what happens after the run (pull request, cleanup, actions), and the prompt |
-| **Runs** | Filter the history and open a run to watch it live: Claude's messages, tool calls, sandbox denials and the result. Also the prompt and the Kiwi, setup, stderr and network logs. You can rerun a run, or open its worktree in your editor or in Orca |
+| **Runs** | Filter the history and open a run to watch it live: Claude's messages, tool calls, sandbox denials and the result. Also the prompt and the Kiwi, setup, stderr and network logs. You can rerun a run, or open its worktree in your editor or in Orca. When the Claude sign-in has expired, every page shows a banner with a **Sign in** button, and afterwards one to rerun what failed |
 | **Connectors** | A settings form per connector (secrets go to the macOS Keychain), a status check, "Try it" to fetch sample items, adding a connector from a folder, and **Build a connector**, which adds Kiwi's MCP server to Claude Code so Claude can build connectors for you |
 | **Projects** | Add a local folder or a git remote, with base branch, GitHub repo, setup script and extra network domains |
-| **Settings** | Theme (system, light or dark), pause scheduling, start at login, parallel runs, notifications, Claude login token and network allowlist. Changes apply immediately |
+| **Settings** | Theme (system, light or dark), pause scheduling, start at login, parallel runs, notifications, Claude sign-in, Claude login token and network allowlist. Changes apply immediately |
 
 The UI follows [shadcn/ui](https://ui.shadcn.com): a zinc palette in light and dark (following the system), the Geist font, outline buttons and badges, and segmented tabs. Geist is bundled under the SIL Open Font License (`crates/kiwi-app/assets/fonts/LICENSE.TXT`).
 
@@ -66,6 +66,7 @@ kiwi selftest    # real Claude sessions try to escape the isolation; every attem
 ```sh
 make dev           # debug build of the app on an isolated instance (.dev/) with a demo project
 make dev-fake      # same, but a fake `claude` streams a scripted session (no API cost)
+scripts/dev.sh --signed-out   # fake `claude` with an expired sign-in (--expiring: one about to end)
 make dev-watch     # rebuild + relaunch on Rust changes (cargo install cargo-watch)
 make dev-headless  # engine only
 make dev-reset     # wipe .dev/

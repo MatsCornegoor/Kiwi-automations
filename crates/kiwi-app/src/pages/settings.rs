@@ -106,13 +106,19 @@ impl KiwiApp {
         });
 
         // Claude
+        let (summary, signing_in, signed_out) = (self.sign_in_summary(), self.signing_in(), self.sign_in.signed_out());
+        let mut sign_in = false;
         settings_section(ui, "Claude", |ui| {
+            settings_row(ui, true, "Claude sign-in", Some(&summary), |ui| {
+                let label = if signed_out { "Sign in" } else { "Sign in again" };
+                sign_in = ui.add_enabled(!signing_in, egui::Button::new(label)).clicked();
+            });
             let s = &mut self.settings;
             let stored = secret::is_reference(&s.token);
             let mut token_action: Option<bool> = None; // Some(true) = save, Some(false) = remove
             settings_row(
                 ui,
-                true,
+                false,
                 "Login token",
                 Some("Optional long-lived token from `claude setup-token`. Without it, runs use your Claude Code login."),
                 |ui| {
@@ -183,6 +189,9 @@ impl KiwiApp {
             );
         });
 
+        if sign_in {
+            self.start_sign_in();
+        }
         if let Some(e) = &self.settings.error {
             ui.add_space(12.0);
             ui.colored_label(ERR, e);

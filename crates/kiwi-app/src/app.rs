@@ -46,6 +46,8 @@ pub enum Msg {
     TestFetch(String, Result<Vec<kiwi_connector_sdk::Item>, String>),
     /// Values of a connector's item field: (connector, field, result).
     Choices(String, String, Result<Vec<kiwi_connector_sdk::Choice>, String>),
+    SignInStatus(Result<kiwi_runner::signin::Status, String>),
+    SignInDone(Result<kiwi_runner::signin::Status, String>),
     Tray(TrayMsg),
 }
 
@@ -101,6 +103,7 @@ pub struct KiwiApp {
     pub project_form: Option<ProjectForm>,
     pub settings: SettingsState,
     pub dashboards: DashboardsState,
+    pub sign_in: crate::signin::SignInState,
 
     toasts: Vec<(String, bool, Instant)>,
     pub tx: Sender<Msg>,
@@ -174,6 +177,7 @@ impl KiwiApp {
             project_form: None,
             settings: SettingsState::default(),
             dashboards: DashboardsState::default(),
+            sign_in: Default::default(),
             toasts: vec![],
             tx,
             rx,
@@ -290,6 +294,7 @@ impl KiwiApp {
         if let (Some(pause), Some(s)) = (&self.tray_pause, &self.snapshot) {
             pause.set_checked(s.paused);
         }
+        self.refresh_sign_in();
     }
 
     pub fn edit_automation(&mut self, name: Option<String>) {
@@ -388,6 +393,8 @@ impl KiwiApp {
                 Msg::Choices(c, f, r) => {
                     self.choices.insert((c, f), Some(r));
                 }
+                Msg::SignInStatus(r) => self.on_sign_in_status(r),
+                Msg::SignInDone(r) => self.on_sign_in_done(r),
                 Msg::Tray(t) => match t {
                     TrayMsg::Open => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -408,6 +415,7 @@ impl KiwiApp {
 
     pub fn quit(&mut self, ctx: &egui::Context) {
         self.quitting.store(true, Ordering::Relaxed);
+        self.cancel_sign_in();
         // Drop the engine (removes the socket) before closing.
         self.engine = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -580,7 +588,10 @@ impl eframe::App for KiwiApp {
 
         // Test hook: KIWI_APP_SCREENSHOT=<png> renders a few frames, saves, quits.
         if let Some((path, frames)) = &mut self.screenshot {
-            *frames += 1;
+            // Wait for the sign-in check, so its banner is in the picture.
+            if !self.sign_in.checking {
+                *frames += 1;
+            }
             if *frames == 25 {
                 let path = path.clone();
                 let quitting = self.quitting.clone();
@@ -641,6 +652,7 @@ impl eframe::App for KiwiApp {
                     // The page's right padding lives inside the scroll area, so
                     // the scroll bar sits at the window edge.
                     egui::Frame::new().inner_margin(egui::Margin { right: 32, ..Default::default() }).show(ui, |ui| {
+                        self.sign_in_banner(ui);
                         match self.page.clone() {
                             Page::Automations => self.page_automations(ui),
                             Page::Automation(_) => self.page_automation_form(ui),

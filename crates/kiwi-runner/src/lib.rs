@@ -8,6 +8,7 @@ pub mod notify;
 pub mod pr;
 pub mod proxy;
 pub mod run;
+pub mod signin;
 pub mod transcript;
 pub mod trigger;
 

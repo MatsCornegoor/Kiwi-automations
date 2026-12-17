@@ -15,6 +15,7 @@ mod events;
 mod form;
 mod icon;
 mod pages;
+mod signin;
 mod widgets;
 
 use eframe::egui;

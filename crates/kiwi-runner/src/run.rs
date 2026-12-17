@@ -791,6 +791,12 @@ fn claude_failed(run: &mut Run, out: &claude::Outcome, a: &Automation, retryable
     if out.subtype.as_deref().is_some_and(|s| s.contains("budget")) {
         *retryable = false;
     }
+    if out.result.as_deref().is_some_and(crate::signin::is_sign_in_error) {
+        // Retrying can't help until someone signs in (the app offers both).
+        *retryable = false;
+        run.reason = Some(crate::signin::REASON.into());
+        return;
+    }
     run.reason = Some(if out.stalled {
         format!("stalled: no output from Claude for {}", humanize(a.stall_timeout().unwrap_or_default()))
     } else if out.timed_out {

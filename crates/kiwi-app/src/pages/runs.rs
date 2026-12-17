@@ -177,6 +177,7 @@ impl KiwiApp {
         let has_transcript = transcript.exists();
         let mut open_id: Option<String> = None;
 
+        let offer_sign_in = self.offers_sign_in(&run);
         let mut action: Option<&str> = None;
         if widgets::back_link(ui, "Runs").clicked() {
             action = Some("back");
@@ -185,7 +186,15 @@ impl KiwiApp {
             ui.label(RichText::new(&run.id).size(22.0).family(widgets::semibold()));
             widgets::status_tag(ui, run.status);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if run.project != "-" && widgets::primary_button(ui, "Rerun").clicked() {
+                // Signed out, a rerun would fail again: signing in comes first.
+                if offer_sign_in {
+                    if widgets::primary_button(ui, "Sign in").clicked() {
+                        action = Some("sign_in");
+                    }
+                    if ui.button("Rerun").clicked() {
+                        action = Some("rerun");
+                    }
+                } else if run.project != "-" && widgets::primary_button(ui, "Rerun").clicked() {
                     action = Some("rerun");
                 }
                 let wt_exists = run.worktree.as_deref().is_some_and(|w| Path::new(w).exists());
@@ -346,6 +355,7 @@ impl KiwiApp {
         match action {
             Some("back") => self.page = Page::Runs,
             Some("rerun") => self.rerun(&run.id),
+            Some("sign_in") => self.start_sign_in(),
             Some("automation") => self.edit_automation(Some(run.automation.clone())),
             Some("worktree") => {
                 if let Some(w) = &run.worktree {

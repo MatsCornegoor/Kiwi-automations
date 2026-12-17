@@ -263,6 +263,35 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
+/// A notice across the page: a coloured dot, a title with a line of text, and
+/// buttons on the right (laid out right to left).
+pub fn banner(ui: &mut Ui, color: Color32, title: &str, text: &str, buttons: impl FnOnce(&mut Ui)) {
+    let p = pal(ui);
+    Frame::new()
+        .fill(color.gamma_multiply(0.08))
+        .stroke(Stroke::new(1.0, color.gamma_multiply(0.45)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            // A fixed height: a centred layout would otherwise fill the page.
+            let size = egui::vec2(ui.available_width(), 40.0);
+            ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.set_min_size(size);
+                buttons(ui);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 4.0, color);
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(RichText::new(title).family(semibold()).color(p.fg));
+                        ui.add(egui::Label::new(RichText::new(text).color(p.muted_fg)).wrap());
+                    });
+                });
+            });
+        });
+}
+
 pub fn page_title(ui: &mut Ui, title: &str, subtitle: Option<&str>) {
     let p = pal(ui);
     ui.label(RichText::new(title).size(24.0).family(semibold()).color(p.fg));
